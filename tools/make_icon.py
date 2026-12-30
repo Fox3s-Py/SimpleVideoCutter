@@ -7,13 +7,13 @@ def pixel(x, y):
     r = 0.22
     dx, dy = max(r - x, x - (1 - r), 0), max(r - y, y - (1 - r), 0)
     if dx * dx + dy * dy > r * r: return (0, 0, 0, 0)
-    bg = (32 - 14 * y, 34 - 14 * y, 42 - 16 * y, 255)
+    bg = (44 - 24 * y, 44 - 24 * y, 44 - 24 * y, 255)
     cut = 0.505 + (0.5 - y) * 0.16
     a, b, h = 0.27, 0.79, 0.29
     k = (x - a) / (b - a)
     if 0 <= k <= 1 and abs(y - 0.5) <= h * (1 - k):
         if abs(x - cut) < 0.032: return bg
-        return (255, 122, 61, 255) if x < cut else (240, 242, 246, 255)
+        return (76, 159, 255, 255) if x < cut else (240, 240, 240, 255)
     return bg
 def draw(n):
     s, out = 4, bytearray()

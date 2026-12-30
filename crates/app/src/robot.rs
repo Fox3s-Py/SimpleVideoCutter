@@ -95,6 +95,7 @@ impl Robot {
                     self.queue.push(vec![]);
                 }
             }
+            "scale" => ctx.set_zoom_factor(n(1)),
             "drop" => app.open_files(vec![l[5..].into()], None),
             "shot" => {
                 let path = l[5..].to_owned();

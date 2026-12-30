@@ -121,7 +121,11 @@ impl Input {
     pub fn open(path: &Path) -> Result<Self> {
         unsafe {
             let mut c = null_mut();
-            ck(avformat_open_input(&mut c, path_c(path).as_ptr(), std::ptr::null(), null_mut()), "Не удалось открыть файл")?;
+            let r = avformat_open_input(&mut c, path_c(path).as_ptr(), std::ptr::null(), null_mut());
+            if r == AVERROR_INVALIDDATA {
+                bail!("это не видео и не звук, либо файл повреждён");
+            }
+            ck(r, "Не удалось открыть файл")?;
             let me = Input(c);
             ck(avformat_find_stream_info(c, null_mut()), "Не удалось прочитать файл")?;
             Ok(me)

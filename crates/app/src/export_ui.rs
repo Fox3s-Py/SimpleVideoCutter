@@ -208,6 +208,34 @@ fn frame_size(w: i32, h: i32, side: i32) -> (i32, i32) {
     (even(w as f64 * k), even(h as f64 * k))
 }
 
+/// Что получится: пары «название - значение».
+fn facts(s: &Settings) -> Vec<(&'static str, String)> {
+    let secs = to_secs(s.range.1 - s.range.0);
+    let a = s.audio.as_ref().map_or(0.0, |a| match a.codec {
+        ACodec::Wav => 1536.0,
+        ACodec::Flac => 800.0,
+        _ => a.kbps as f64,
+    });
+    let mut v = vec![("Длина", human(s.range.1 - s.range.0))];
+    if let Some(x) = &s.video {
+        v.push(("Кадр", format!("{}×{}", x.w, x.h)));
+        v.push(("Частота", format!("{} к/с", trim_num(x.fps.hz()))));
+    }
+    v.push(match s.video.as_ref().map(|x| x.rate) {
+        Some(Rate::MaxBytes(b)) => ("Размер", format!("до {}", size_text(b as f64))),
+        Some(Rate::Kbps(k)) => ("Размер", format!("примерно {}", size_text((k as f64 + a) * secs * 125.0))),
+        None => ("Размер", format!("примерно {}", size_text(a * secs * 125.0))),
+    });
+    v
+}
+fn summary(ui: &mut Ui, s: &Settings) {
+    for (k, v) in facts(s) {
+        let (r, _) = ui.allocate_exact_size(vec2(268.0, 20.0), Sense::hover());
+        ui.painter().text(r.left_center(), Align2::LEFT_CENTER, k, font(13.5), MUTED);
+        ui.painter().text(r.right_center(), Align2::RIGHT_CENTER, v, bold(13.5), TEXT);
+    }
+}
+
 fn size_text(bytes: f64) -> String {
     if bytes > 1e9 { format!("{} ГБ", trim_num(bytes / 1073741824.0)) } else if bytes > 1e7 { format!("{:.0} МБ", bytes / 1048576.0) } else { format!("{} МБ", trim_num(bytes / 1048576.0)) }
 }
@@ -227,23 +255,24 @@ impl App {
             };
         }
         let mut close = false;
-        let m = Modal::new(Id::unique("export")).frame(crate::theme::sheet()).show(ctx, |ui| {
-            ui.set_width(800.0);
+        let wide = ctx.content_rect().width() > 1180.0 && d.run.is_none() && d.done.is_none();
+        let m = Modal::new(Id::unique("export")).frame(crate::theme::sheet()).backdrop_color(Color32::from_black_alpha(90)).show(ctx, |ui| on_glass(ui, crate::glass::SHEET, 24.0, 24.0, |ui| {
+            ui.set_width(if wide { 1080.0 } else if d.run.is_some() || d.done.is_some() { 560.0 } else { 790.0 });
             if d.run.is_some() {
                 self.export_progress(ui, &mut d);
             } else if d.done.is_some() {
                 close = self.export_done(ui, &mut d);
             } else {
-                close = self.export_form(ui, &mut d);
+                close = self.export_form(ui, &mut d, wide);
             }
-        });
+        }));
         if (m.should_close() && d.run.is_none()) || close {
             return;
         }
         self.export = Some(d);
     }
 
-    fn export_form(&mut self, ui: &mut Ui, d: &mut ExportDialog) -> bool {
+    fn export_form(&mut self, ui: &mut Ui, d: &mut ExportDialog, wide: bool) -> bool {
         let scene = self.scene();
         ui.label(RichText::new("Экспорт").font(bold(20.0)));
         ui.add_space(4.0);
@@ -257,11 +286,12 @@ impl App {
                     }
                     let (r, resp) = ui.allocate_exact_size(vec2(238.0, 54.0), Sense::click());
                     let on = d.preset == i;
-                    ui.painter().rect_filled(r, 8.0, if on { mix(PANEL, ACCENT, 0.18) } else if resp.hovered() { HOVER } else { RAISED });
+                    let h = ui.ctx().animate_bool_with_time(resp.id.with("h"), resp.hovered(), 0.12);
+                    ui.painter().rect_filled(r, 10.0, Color32::from_white_alpha(if on { 40 } else { (10.0 + 14.0 * h) as u8 }));
                     if on {
-                        ui.painter().rect_stroke(r, 8.0, Stroke::new(1.5, ACCENT), StrokeKind::Inside);
+                        ui.painter().rect_stroke(r, 10.0, Stroke::new(1.5, Color32::from_white_alpha(200)), StrokeKind::Inside);
                     }
-                    ui.painter().text(pos2(r.left() + 26.0, r.center().y), Align2::CENTER_CENTER, p.icon, icons(18.0), if on { ACCENT } else { MUTED });
+                    ui.painter().text(pos2(r.left() + 26.0, r.center().y), Align2::CENTER_CENTER, p.icon, icons(18.0), if on { Color32::WHITE } else { MUTED });
                     ui.painter().text(pos2(r.left() + 50.0, r.top() + 18.0), Align2::LEFT_CENTER, p.title, bold(14.0), TEXT);
                     ui.painter().text(pos2(r.left() + 50.0, r.top() + 37.0), Align2::LEFT_CENTER, p.note, font(12.5), MUTED);
                     if resp.clicked() {
@@ -272,36 +302,45 @@ impl App {
             });
             ui.add_space(12.0);
             ui.vertical(|ui| {
-                ui.set_width(530.0);
+                ui.set_width(520.0);
                 Grid::new("export_grid").num_columns(2).spacing(vec2(16.0, 9.0)).min_col_width(110.0).show(ui, |ui| self.export_rows(ui, d, &scene));
             });
+            if wide {
+                ui.vertical(|ui| {
+                    let (r, _) = ui.allocate_exact_size(vec2(268.0, 268.0 * (self.tl.h as f32 / self.tl.w as f32).min(1.2)), Sense::hover());
+                    let k = (r.width() / self.tl.w as f32).min(r.height() / self.tl.h as f32);
+                    let v = Rect::from_center_size(r.center(), vec2(self.tl.w as f32, self.tl.h as f32) * k);
+                    ui.painter().rect_filled(v, 0.0, Color32::BLACK);
+                    if let Some(f) = self.player.frame().0.filter(|_| d.video) {
+                        let uv = self.framing(&f, Vec2::ZERO, 0.5);
+                        ui.painter().add(PaintCallback { rect: v, callback: Arc::new(self.screen.paint(f, uv)) });
+                    } else {
+                        ui.painter().text(v.center(), Align2::CENTER_CENTER, icon::MUSIC, icons(34.0), FAINT);
+                    }
+                    if let Ok(s) = d.settings(&scene) {
+                        ui.add_space(4.0);
+                        summary(ui, &s);
+                    }
+                });
+            }
         });
         ui.add_space(6.0);
         ui.separator();
         let set = d.settings(&scene);
-        ui.horizontal(|ui| {
-            ui.set_min_height(38.0);
-            match &set {
-                Ok(s) => {
-                    let secs = to_secs(s.range.1 - s.range.0);
-                    let mut t = format!("Длина {}", human(s.range.1 - s.range.0));
-                    let a = s.audio.as_ref().map_or(0.0, |a| match a.codec {
-                        ACodec::Wav => 1536.0,
-                        ACodec::Flac => 800.0,
-                        _ => a.kbps as f64,
-                    });
-                    match &s.video {
-                        Some(VideoOut { rate: Rate::MaxBytes(b), w, h, fps, .. }) => t += &format!("  ·  {w}×{h}, {} к/с  ·  не больше {}", trim_num(fps.hz()), size_text(*b as f64)),
-                        Some(VideoOut { rate: Rate::Kbps(k), w, h, fps, .. }) => t += &format!("  ·  {w}×{h}, {} к/с  ·  примерно {}", trim_num(fps.hz()), size_text((*k as f64 + a) * secs * 125.0)),
-                        None => t += &format!("  ·  примерно {}", size_text(a * secs * 125.0)),
-                    }
-                    ui.label(RichText::new(t).color(MUTED));
-                }
-                Err(e) => {
-                    ui.label(RichText::new(e).color(YELLOW));
-                }
+        match &set {
+            Err(e) => {
+                ui.label(RichText::new(e).color(YELLOW));
             }
-        });
+            Ok(s) if !wide => {
+                ui.horizontal(|ui| {
+                    for (k, v) in facts(s) {
+                        ui.label(RichText::new(format!("{k}: {v}")).size(13.0).color(MUTED));
+                        ui.add_space(6.0);
+                    }
+                });
+            }
+            _ => {}
+        }
         let mut close = false;
         ui.horizontal(|ui| {
             let exists = d.path().exists();
@@ -333,9 +372,11 @@ impl App {
             let cur = items.iter().find(|i| i.0 == *v).map_or("Своё".to_owned(), |i| i.1.clone());
             let before = v.clone();
             ComboBox::from_id_salt(id).width(w).selected_text(cur).show_ui(ui, |ui| {
-                for (x, s) in items {
-                    ui.selectable_value(v, x.clone(), s);
-                }
+                menu(ui, |ui| {
+                    for (x, s) in items {
+                        ui.selectable_value(v, x.clone(), s);
+                    }
+                })
             });
             before != *v
         }
@@ -351,7 +392,7 @@ impl App {
             let s = s.trim_start_matches(r"\\?\");
             let n = s.chars().count();
             let short = if n > 38 { format!("...{}", s.chars().skip(n - 36).collect::<String>()) } else { s.to_owned() };
-            ui.label(short).on_hover_text(s);
+            ui.label(short).tip(s);
             if text_button(ui, "", "Изменить", false, true).clicked() {
                 let p = d.path();
                 self.job(move || rfd::FileDialog::new().set_title("Куда сохранить").set_directory(p.parent()?).set_file_name(p.file_name()?.to_string_lossy()).save_file().map(Job::ExportTo));
@@ -455,8 +496,8 @@ impl App {
         ui.label(RichText::new("Сохраняю ролик").font(bold(20.0)));
         ui.add_space(10.0);
         let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 10.0), Sense::hover());
-        ui.painter().rect_filled(bar, 5.0, HOVER);
-        ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2((bar.width() * k as f32).max(10.0), 10.0)), 5.0, ACCENT);
+        ui.painter().rect_filled(bar, 5.0, Color32::from_white_alpha(30));
+        ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2((bar.width() * k as f32).max(10.0), 10.0)), 5.0, Color32::WHITE);
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             ui.label(RichText::new(format!("{:.0}%", k * 100.0)).font(bold(16.0)));
@@ -490,7 +531,7 @@ impl App {
                 ui.label(RichText::new(format!("{}, за {}{who}", size_text(r.bytes as f64), if r.secs < 60.0 { format!("{} с", trim_num((r.secs * 10.0).round() / 10.0)) } else { human(secs(r.secs)) })).color(MUTED));
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
-                    if text_button(ui, icon::COPY, "Скопировать файл", true, true).on_hover_text("Потом открой чат в Discord или Telegram и нажми Ctrl+V").clicked() {
+                    if text_button(ui, icon::COPY, "Скопировать файл", true, true).tip("Потом открой чат в Discord или Telegram и нажми Ctrl+V").clicked() {
                         if win::copy_file(&r.path) {
                             self.say("Файл в буфере: открой чат и нажми Ctrl+V");
                         } else {

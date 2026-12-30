@@ -8,11 +8,17 @@ use engine::time::*;
 use engine::wave::Wave;
 use std::sync::Arc;
 
-const HEAD: f32 = 158.0;
-const RULER: f32 = 28.0;
-const VIDEO_H: f32 = 66.0;
-const GAP: f32 = 3.0;
+/// Ширина названий дорожек, полосы инструментов и индикаторов.
+const HEAD: f32 = 186.0;
+const TOOLS: f32 = 44.0;
+const LEVELS: f32 = 66.0;
+const RULER: f32 = 34.0;
+const VIDEO_H: f32 = 70.0;
+const NAME: f32 = 17.0;
+const GAP: f32 = 2.0;
 const MAP: f32 = 16.0;
+/// Размах линии громкости на клипе: от -24 до +24 дБ.
+const SWING: f32 = 24.0;
 
 enum Drag {
     Scrub,
@@ -21,6 +27,9 @@ enum Drag {
     Band(Pos2, Ids),
     Pan,
     Map(f64),
+    /// Ручка на конце полосы масштаба; второе число - время неподвижного края.
+    MapEnd(bool, f64),
+    Gain { id: u32, from: f32, y: f32 },
 }
 
 pub struct View {
@@ -38,12 +47,14 @@ pub struct View {
     vscroll: f32,
     drag: Option<Drag>,
     snap_line: Option<T>,
+    /// Клип, у которого подсвечена линия громкости.
+    hot_gain: Option<u32>,
     menu: Option<(Lane, Option<u32>, T)>,
     pub rename: Option<(usize, String)>,
 }
 impl Default for View {
     fn default() -> Self {
-        View { zoom: 50.0, scroll: 0.0, fit: true, fitted: true, follow: false, snap: true, razor: false, width: 1000.0, vscroll: 0.0, drag: None, snap_line: None, menu: None, rename: None }
+        View { zoom: 50.0, scroll: 0.0, fit: true, fitted: true, follow: false, snap: true, razor: false, width: 1000.0, vscroll: 0.0, drag: None, snap_line: None, hot_gain: None, menu: None, rename: None }
     }
 }
 impl View {
@@ -77,13 +88,23 @@ impl App {
         let all = ui.available_rect_before_wrap();
         // Панель занимает заданную высоту, даже когда рисуем мимо раскладки.
         ui.expand_to_include_rect(all);
-        let bar = Rect::from_min_size(all.min + vec2(12.0, 4.0), vec2(all.width() - 24.0, 38.0));
+        let r = Rect::from_min_max(all.min + vec2(6.0, 3.0), all.max - vec2(6.0, 6.0));
+        let tools = Rect::from_min_size(r.min, vec2(TOOLS, r.height()));
+        let levels = Rect::from_min_max(pos2(r.right() - LEVELS, r.top()), r.max);
+        let mid = Rect::from_min_max(pos2(tools.right() + 6.0, r.top()), pos2(levels.left() - 6.0, r.bottom()));
+        panel(ui, tools);
+        panel(ui, mid);
+        panel(ui, levels);
+        self.toolbox(ui, tools);
+        self.levels(ui, levels);
+
+        let bar = Rect::from_min_max(mid.min + vec2(16.0, 3.0), pos2(mid.right() - 10.0, mid.top() + 41.0));
         ui.scope_builder(UiBuilder::new().max_rect(bar).layout(egui::Layout::left_to_right(Align::Center)), |ui| self.tools(ui));
-        let area = Rect::from_min_max(pos2(all.left(), all.top() + 44.0), all.max);
-        let body = Rect::from_min_max(pos2(area.left() + HEAD, area.top()), pos2(area.right() - 8.0, area.bottom() - MAP - 4.0));
+        let area = Rect::from_min_max(pos2(mid.left() + 6.0, mid.top() + 44.0), mid.max - vec2(8.0, 8.0));
+        let body = Rect::from_min_max(pos2(area.left() + HEAD, area.top()), pos2(area.right() - 8.0, area.bottom() - MAP - 6.0));
         if self.tl.is_empty() {
-            ui.painter().rect_filled(body, 6.0, BG);
-            ui.painter().text(body.center(), Align2::CENTER_CENTER, "Здесь появятся видео и звуковые дорожки", font(14.0), FAINT);
+            ui.painter().rect_filled(Rect::from_min_max(area.min + vec2(4.0, 0.0), area.max), 8.0, WELL);
+            ui.painter().text(area.center(), Align2::CENTER_CENTER, "Здесь появятся видео и звуковые дорожки", font(14.0), FAINT);
             return;
         }
 
@@ -101,9 +122,11 @@ impl App {
         // Высота звуковых дорожек подстраивается, но не меньше удобной для мыши.
         let n = self.tl.tracks.len() as f32;
         let lanes_area = Rect::from_min_max(pos2(area.left(), body.top() + RULER), body.max);
-        let free = lanes_area.height() - VIDEO_H - GAP * (n + 1.0) - 30.0;
-        let ah = (free / n).clamp(46.0, 110.0);
-        let need = VIDEO_H + (ah + GAP) * n + 34.0;
+        // Снизу остаётся место под кнопку новой дорожки.
+        let rest = VIDEO_H + GAP * (n + 2.0) + 32.0;
+        let free = lanes_area.height() - rest;
+        let ah = (free / n).clamp(50.0, 120.0);
+        let need = rest + ah * n;
         self.view.vscroll = self.view.vscroll.clamp(0.0, (need - lanes_area.height()).max(0.0));
         let mut y = lanes_area.top() + GAP - self.view.vscroll;
         let mut lay = Layout { lanes: vec![] };
@@ -115,97 +138,95 @@ impl App {
 
         self.mouse(ui, body, &lay);
         let p = ui.painter().with_clip_rect(body);
-        p.rect_filled(body, 0.0, BG);
+        p.rect_filled(body, 0.0, PANEL);
         let lp = ui.painter().with_clip_rect(Rect::from_min_max(pos2(body.left(), lanes_area.top()), body.max));
         for (l, r) in &lay.lanes {
-            lp.rect_filled(*r, 0.0, mix(BG, PANEL, 0.75));
+            lp.rect_filled(*r, 0.0, WELL);
             self.draw_lane(ui, &lp, *l, *r, body);
         }
         self.draw_marks(&p, body);
         self.heads(ui, &lay, lanes_area);
+        self.timecode_field(ui, Rect::from_min_size(area.min + vec2(10.0, 0.0), vec2(HEAD - 40.0, RULER - 2.0)), 1, 18.0);
         // Дорожки не поместились: показываем, что ниже есть ещё.
-        if need > lanes_area.height() {
+        if need > lanes_area.height() + 1.0 {
             let k = lanes_area.height() / need;
             let top = lanes_area.top() + self.view.vscroll * k;
             ui.painter().rect_filled(Rect::from_min_size(pos2(body.right() + 2.0, top), vec2(4.0, lanes_area.height() * k)), 2.0, FAINT);
         }
-        self.minimap(ui, Rect::from_min_max(pos2(body.left(), area.bottom() - MAP), pos2(body.right(), area.bottom() - 4.0)));
+        self.minimap(ui, Rect::from_min_max(pos2(body.left(), area.bottom() - MAP + 1.0), pos2(body.right(), area.bottom() - 1.0)));
         self.want_thumbs(&lay, body);
     }
 
-    fn tools(&mut self, ui: &mut Ui) {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        let some = !self.tl.is_empty();
-        // В узком окне убираем то, без чего можно обойтись: у масштаба есть колесо, у прилипания - клавиша.
-        let width = ui.available_width();
-        let ranged = self.tl.range().is_some();
-        if icon_button(ui, icon::POINTER, 15.0, !self.view.razor, true, "Выделение (V)").clicked() {
-            self.view.razor = false;
-        }
-        if icon_button(ui, icon::CUT, 15.0, self.view.razor, true, "Лезвие (C): щёлкни по клипу, чтобы разрезать").clicked() {
-            self.view.razor = true;
-        }
-        ui.add_space(8.0);
-        if text_button(ui, "", "Разрезать", false, some).on_hover_text("Разрезать под указателем все дорожки, а если что-то выделено, то только выделенное (Ctrl+K)").clicked() {
-            self.split_here();
-        }
-        let sel = !self.sel.is_empty();
-        if text_button(ui, icon::DELETE, "Удалить", false, sel).on_hover_text("Удалить выделенное и сомкнуть края (Shift+Delete). Просто Delete оставит пустоту").clicked() {
-            self.delete(true);
-        }
-        if icon_button(ui, icon::FLAG, 15.0, false, some, "Поставить или убрать метку (M)").clicked() {
-            self.marker();
-        }
-        if let Some((a, b)) = self.tl.range() {
-            ui.add_space(10.0);
-            ui.label(RichText::new(format!("Отрезок {}", crate::app::trim_num(to_secs(b - a)) + " с")).color(ACCENT));
-            ui.add_space(2.0);
-            if text_button(ui, "", "Оставить только его", false, true).on_hover_text("Удалить всё, что снаружи отрезка").clicked() {
-                self.keep_range();
+    /// Инструменты столбиком, как в Premiere.
+    fn toolbox(&mut self, ui: &mut Ui, r: Rect) {
+        ui.scope_builder(UiBuilder::new().max_rect(r.shrink2(vec2(6.0, 9.0))).layout(egui::Layout::top_down(Align::Center)), |ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            if icon_button(ui, icon::POINTER, 15.0, !self.view.razor, true, "Выделение (V)").clicked() {
+                self.view.razor = false;
             }
-            if text_button(ui, "", "Вырезать", false, true).on_hover_text("Удалить отрезок со всех дорожек и сомкнуть края").clicked() {
-                self.cut_range(true);
+            if icon_button(ui, icon::CUT, 15.0, self.view.razor, true, "Лезвие (C): щёлкни по клипу, чтобы разрезать").clicked() {
+                self.view.razor = true;
             }
-            if icon_button(ui, icon::CLOSE, 12.0, false, true, "Снять отрезок (X)").clicked() {
-                self.clear_marks();
+            let (l, _) = ui.allocate_exact_size(vec2(18.0, 7.0), Sense::hover());
+            ui.painter().hline(l.x_range(), l.center().y, Stroke::new(1.0, LINE));
+            if magnet(ui, self.view.snap).tip("Прилипание (S): клипы и края притягиваются к склейкам, меткам и указателю").clicked() {
+                self.view.snap = !self.view.snap;
             }
-        } else if some && width > 1230.0 {
-            ui.add_space(10.0);
-            ui.label(RichText::new("I и O отмечают начало и конец нужного отрезка").size(13.0).color(FAINT));
-        }
-        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            if text_button(ui, "", "Показать всё", false, some).on_hover_text("Уместить всю линейку (\\)").clicked() {
+            if icon_button(ui, icon::FLAG, 15.0, false, !self.tl.is_empty(), "Поставить или убрать метку (M)").clicked() {
+                self.marker();
+            }
+            if icon_button(ui, icon::FIT, 15.0, false, !self.tl.is_empty(), "Показать весь ролик (\\)").clicked() {
                 self.view.fit = true;
             }
-            if width < if ranged { 1210.0 } else { 900.0 } {
-                return;
-            }
-            let (r, resp) = ui.allocate_exact_size(vec2(130.0, 28.0), Sense::click_and_drag());
-            let (lo, hi) = ((self.view.width / (to_secs(self.tl.dur()) * 1.02).max(0.05)).clamp(0.002, 3000.0).ln(), 4000f64.ln());
-            if let Some(p) = resp.interact_pointer_pos().filter(|_| some && (resp.dragged() || resp.clicked())) {
-                let z = (lo + (hi - lo) * egui::remap_clamp(p.x, r.left()..=r.right(), 0.0..=1.0) as f64).exp();
-                let head = to_secs(self.player.time());
-                let vis = head >= self.view.scroll && head <= self.view.scroll + self.view.width / self.view.zoom;
-                self.view.zoom_by(z / self.view.zoom, vis.then_some(head));
-            }
-            let k = (((self.view.zoom.ln() - lo) / (hi - lo).max(0.01)) as f32).clamp(0.0, 1.0);
-            let x = egui::lerp(r.left() + 6.0..=r.right() - 6.0, k);
-            ui.painter().rect_filled(Rect::from_center_size(r.center(), vec2(r.width(), 4.0)), 2.0, HOVER);
-            ui.painter().circle_filled(pos2(x, r.center().y), 6.0, if some { TEXT } else { FAINT });
-            resp.on_hover_text("Масштаб. Удобнее колесом мыши над линейкой");
-            ui.label(RichText::new("Масштаб").size(13.0).color(MUTED));
-            ui.add_space(8.0);
-            let mut s = self.view.snap;
-            let (r, resp) = ui.allocate_exact_size(vec2(112.0, 28.0), Sense::click());
-            if resp.clicked() {
-                s = !s;
-            }
-            ui.painter().rect_filled(r, 6.0, if s { ACCENT.gamma_multiply(0.2) } else { RAISED });
-            ui.painter().text(r.center(), Align2::CENTER_CENTER, "Прилипание", font(13.0), if s { ACCENT } else { MUTED });
-            resp.on_hover_text("Клипы и края притягиваются к склейкам, меткам и указателю (S)");
-            self.view.snap = s;
         });
+    }
+
+    /// Общий уровень звука справа от линейки: виден всегда, даже когда микшер прокручен.
+    fn levels(&mut self, ui: &mut Ui, r: Rect) {
+        let p = ui.painter();
+        let m = Rect::from_min_max(pos2(r.left() + 12.0, r.top() + 20.0), pos2(r.left() + 36.0, r.bottom() - 14.0));
+        let none = crate::app::Meter::default();
+        crate::mixer_ui::draw_meter(p, m, self.meters.last().unwrap_or(&none), 11.0);
+        let step = if m.height() > 260.0 { 6 } else { 12 };
+        for db in (0..=60).step_by(step) {
+            let y = m.top() + m.height() * db as f32 / 60.0;
+            p.hline(m.right() + 3.0..=m.right() + 6.0, y, Stroke::new(1.0, mix(PANEL, FAINT, 0.7)));
+            p.text(pos2(m.right() + 9.0, y), Align2::LEFT_CENTER, format!("{db}"), font(10.5), FAINT);
+        }
+    }
+
+    fn tools(&mut self, ui: &mut Ui) {
+        let some = !self.tl.is_empty();
+        let width = ui.available_width();
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let end = heading(ui, pos2(ui.max_rect().left(), ui.max_rect().center().y), "Таймлайн", "");
+        ui.add_space(end - ui.max_rect().left() + 14.0);
+        if !some {
+            return;
+        }
+        if text_button(ui, "", "Разрезать", false, true).tip("Разрезать под указателем все дорожки, а если что-то выделено, то только выделенное (Ctrl+K)").clicked() {
+            self.split_here();
+        }
+        if text_button(ui, "", "Удалить", false, !self.sel.is_empty()).tip("Удалить выделенное и сомкнуть края (Shift+Delete). Просто Delete оставит пустоту").clicked() {
+            self.delete(true);
+        }
+        if let Some((a, b)) = self.tl.range() {
+            ui.add_space(12.0);
+            ui.label(RichText::new(format!("Отрезок {} с", crate::app::trim_num(to_secs(b - a)))).color(MUTED));
+            if text_button(ui, "", "Оставить только его", false, true).tip("Удалить всё, что снаружи отрезка").clicked() {
+                self.keep_range();
+            }
+            if text_button(ui, "", "Вырезать", false, true).tip("Удалить отрезок со всех дорожек и сомкнуть края").clicked() {
+                self.cut_range(true);
+            }
+            if icon_button(ui, icon::CLOSE, 11.0, false, true, "Снять отрезок (X)").clicked() {
+                self.clear_marks();
+            }
+        } else if width > 760.0 {
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                ui.label(RichText::new("I и O отмечают нужный отрезок, колесо меняет масштаб").size(12.5).color(FAINT));
+            });
+        }
     }
 
     fn scroll_input(&mut self, ui: &Ui, body: Rect) {
@@ -271,6 +292,7 @@ impl App {
         let resp = ui.interact(body, ui.scope_id().with("body"), Sense::click_and_drag());
         let fps = self.tl.fps;
         self.view.snap_line = None;
+        self.view.hot_gain = None;
         let (pos, down, mods) = ui.input(|i| (i.pointer.latest_pos(), i.pointer.press_origin(), i.modifiers));
         let Some(pos) = pos else { return };
         let ruler = |p: Pos2| p.y < body.top() + RULER;
@@ -292,6 +314,14 @@ impl App {
             }
             None
         };
+        // Линия громкости на звуковом клипе.
+        let level = |a: &App, p: Pos2| -> Option<Clip> {
+            let l = lay.at(p.y).filter(|l| *l != Lane::V)?;
+            let r = lay.lanes.iter().find(|x| x.0 == l)?.1;
+            let c = a.tl.at(l, a.view.t(body, p.x))?;
+            let wide = a.view.x(body, c.end()) - a.view.x(body, c.start) > 44.0;
+            (wide && (p.y - gain_y(wave_rect(r), c.gain)).abs() <= 4.0).then(|| c.clone())
+        };
         let group = |a: &App, id: u32| if mods.alt { Ids::from([id]) } else { a.tl.linked(&Ids::from([id])) };
 
         if resp.hovered() && self.view.drag.is_none() && !ruler(pos) {
@@ -305,6 +335,9 @@ impl App {
                 ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
             } else if edge(self, pos).is_some() {
                 ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+            } else if let Some(c) = level(self, pos) {
+                ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
+                self.view.hot_gain = Some(c.id);
             }
         }
 
@@ -324,6 +357,9 @@ impl App {
                 let ids = group(self, c.id);
                 self.sel = ids.clone();
                 Some(Drag::Trim { ids, from: self.tl.clone(), edge: e, grab: t })
+            } else if let Some(c) = level(self, o) {
+                self.sel = group(self, c.id);
+                Some(Drag::Gain { id: c.id, from: c.gain, y: o.y })
             } else if let Some((l, c)) = hit(self, o) {
                 if !self.sel.contains(&c.id) {
                     self.sel = group(self, c.id);
@@ -403,7 +439,20 @@ impl App {
                 self.view.scroll = (self.view.scroll - ui.input(|i| i.pointer.delta().x) as f64 / self.view.zoom).max(0.0);
                 self.view.fitted = false;
             }
-            Some(Drag::Map(_)) | None => {}
+            Some(Drag::Gain { id, from, y }) => {
+                let h = lay.lanes.iter().find(|l| l.0 != Lane::V).map_or(50.0, |l| wave_rect(l.1).height());
+                let g = (*from - (pos.y - *y) / h * SWING * 2.0).clamp(-SWING, SWING);
+                let g = if g.abs() < 0.8 { 0.0 } else { (g * 2.0).round() / 2.0 };
+                let id = *id;
+                self.live(None, |l| {
+                    if let Some(c) = l.clip_mut(id) {
+                        c.gain = g;
+                    }
+                });
+                self.view.hot_gain = Some(id);
+                ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
+            }
+            Some(Drag::Map(_) | Drag::MapEnd(..)) | None => {}
         }
         // У краёв линейка едет сама.
         if matches!(drag, Some(Drag::Scrub | Drag::Move { .. } | Drag::Trim { .. })) {
@@ -415,7 +464,7 @@ impl App {
                 ui.ctx().request_repaint();
             }
         }
-        if !ui.input(|i| i.pointer.any_down()) && !matches!(drag, Some(Drag::Map(_))) {
+        if !ui.input(|i| i.pointer.any_down()) && !matches!(drag, Some(Drag::Map(_) | Drag::MapEnd(..))) {
             drag = None;
         }
         self.view.drag = drag;
@@ -454,7 +503,7 @@ impl App {
             self.view.menu = lay.at(pos.y).map(|l| (l, c, t));
         }
         if self.view.menu.is_some() {
-            resp.context_menu(|ui| self.clip_menu(ui));
+            resp.context_menu(|ui| menu(ui, |ui| self.clip_menu(ui)));
         }
     }
 
@@ -549,49 +598,68 @@ impl App {
             let cr = Rect::from_min_max(pos2(x0, r.top()), pos2((x1 - 1.0).max(x0 + 1.0), r.bottom()));
             let vis = cr.intersect(body);
             let sel = self.sel.contains(&c.id);
-            let base = if off { mix(PANEL, FAINT, 0.25) } else { mix(PANEL, color, if l == Lane::V { 0.75 } else { 0.27 }) };
-            p.rect_filled(cr, 4.0, base);
+            let color = if off { mix(PANEL, FAINT, 0.55) } else { color };
+            let named = vis.width() > 46.0;
             let media = self.pool.get(&c.media).cloned();
+            let base = mix(WELL, color, if sel { 0.42 } else { 0.27 });
+            p.rect_filled(cr, 3.0, base);
             match (&media, l) {
                 (None, _) => {
                     p.text(vis.center(), Align2::CENTER_CENTER, "Файл не найден", font(13.0), RED);
                 }
-                (Some(m), Lane::V) => self.draw_thumbs(ui, p, m.id, c, cr, body),
+                (Some(m), Lane::V) => {
+                    self.draw_thumbs(ui, p, m.id, c, Rect::from_min_max(pos2(cr.left(), cr.top() + NAME), cr.max), body);
+                    if sel {
+                        p.rect_filled(Rect::from_min_max(pos2(cr.left(), cr.top() + NAME), cr.max), 0.0, Color32::from_white_alpha(26));
+                    }
+                }
                 (Some(m), Lane::A(_)) => {
                     let ctx = self.ctx.clone();
                     let w = self.waves.entry((m.id, c.stream)).or_insert_with(|| Wave::new(m, c.stream, move || ctx.request_repaint()));
-                    let wr = Rect::from_min_max(pos2(vis.left(), r.top() + if vis.width() > 60.0 { 17.0 } else { 3.0 }), pos2(vis.right(), r.bottom() - 3.0));
+                    let lane = wave_rect(r);
+                    let wr = Rect::from_x_y_ranges(vis.x_range(), lane.y_range());
                     let n = wr.width().ceil().max(0.0) as usize;
                     let view = &self.view;
                     let at = |k: usize| c.src + secs(view.scroll + (wr.left() - body.left() + k as f32) as f64 / view.zoom) - c.start;
                     w.sample(n, at, &mut cols);
                     let g = db_gain(c.gain);
                     let mut mesh = Mesh::default();
-                    let (mid, half) = (wr.center().y, wr.height() / 2.0);
-                    let wave = if off { mix(PANEL, FAINT, 0.8) } else { color };
+                    let wave = mix(color, Color32::WHITE, if sel { 0.30 } else { 0.10 });
                     for (k, v) in cols.iter().enumerate() {
                         let x = wr.left() + k as f32;
-                        // Тихое приподнимаем, иначе речь выглядит прямой линией.
+                        // Волна растёт от нижнего края: так её размах вдвое крупнее. Тихое приподнимаем,
+                        // иначе речь выглядит прямой линией.
                         let (h, col) = match v {
-                            Some((v, exact)) => (((v * g).min(1.0).powf(0.62) * half).max(0.5), if v * g > 1.0 { RED } else if *exact { wave } else { mix(base, wave, 0.35) }),
-                            None => (0.5, FAINT),
+                            Some((v, exact)) => (((v * g).min(1.0).powf(0.62) * wr.height()).max(1.0), if v * g > 1.0 { RED } else if *exact { wave } else { mix(base, wave, 0.4) }),
+                            None => (1.0, mix(base, FAINT, 0.5)),
                         };
-                        mesh.add_colored_rect(Rect::from_min_max(pos2(x, mid - h), pos2((x + 1.0).min(wr.right()), mid + h)), col);
+                        mesh.add_colored_rect(Rect::from_min_max(pos2(x, wr.bottom() - h), pos2((x + 1.0).min(wr.right()), wr.bottom())), col);
                     }
                     p.add(mesh);
+                    if x1 - x0 > 44.0 {
+                        let hot = self.view.hot_gain == Some(c.id);
+                        let y = gain_y(lane, c.gain);
+                        p.hline(vis.x_range(), y, Stroke::new(if hot { 2.0 } else { 1.0 }, Color32::from_white_alpha(if hot { 235 } else if c.gain != 0.0 { 130 } else { 48 })));
+                        if hot {
+                            let at = ui.input(|i| i.pointer.latest_pos()).map_or(vis.center().x, |p| p.x).clamp(vis.left() + 34.0, (vis.right() - 34.0).max(vis.left() + 34.0));
+                            let t = Rect::from_center_size(pos2(at, if y > r.center().y { y - 16.0 } else { y + 16.0 }), vec2(64.0, 20.0));
+                            p.rect_filled(t, 6.0, Color32::from_black_alpha(215));
+                            p.text(t.center(), Align2::CENTER_CENTER, db_text(c.gain), bold(12.0), TEXT);
+                        }
+                    }
                 }
             }
-            if vis.width() > 60.0 {
+            // Полоска имени в цвете дорожки.
+            let strip = Rect::from_min_size(cr.min, vec2(cr.width(), NAME));
+            p.rect_filled(strip, CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }, mix(WELL, color, if sel { 0.95 } else { 0.62 }));
+            if named {
                 let name = media.map_or(String::new(), |m| m.name.clone());
-                let gain = if c.gain != 0.0 { format!("  {}", db_text(c.gain)) } else { String::new() };
-                let cp = p.with_clip_rect(vis.shrink2(vec2(6.0, 0.0)).intersect(p.clip_rect()));
-                if l == Lane::V {
-                    cp.rect_filled(Rect::from_min_size(vis.left_top(), vec2(vis.width(), 17.0)), 0.0, Color32::from_black_alpha(120));
-                }
-                cp.text(vis.left_top() + vec2(7.0, 9.0), Align2::LEFT_CENTER, name + &gain, font(11.5), if off { FAINT } else { mix(TEXT, color, 0.15) });
+                let gain = if c.gain != 0.0 { format!("   {}", db_text(c.gain)) } else { String::new() };
+                let cp = p.with_clip_rect(vis.shrink2(vec2(5.0, 0.0)).intersect(p.clip_rect()));
+                cp.text(pos2(vis.left() + 7.0, strip.center().y - 0.5), Align2::LEFT_CENTER, name + &gain, bold(11.5), if sel { BG } else { Color32::from_white_alpha(if off { 130 } else { 225 }) });
             }
             if sel {
-                p.rect_stroke(cr, 4.0, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
+                p.rect_stroke(cr, 3.0, Stroke::new(1.5, Color32::from_gray(245)), StrokeKind::Inside);
             }
         }
     }
@@ -599,7 +667,7 @@ impl App {
     /// Шаг миниатюр: степень двойки секунд, чтобы при прокрутке и масштабе брать уже готовые.
     fn thumb_step(&self, m: u32) -> (T, f32) {
         let ratio = self.pool.get(&m).and_then(|m| m.video.as_ref()).map_or(1.78, |v| (v.w as f32 / v.h as f32).clamp(0.4, 3.0));
-        let w = VIDEO_H * ratio;
+        let w = (VIDEO_H - NAME) * ratio;
         let need = w as f64 / self.view.zoom;
         (secs(2f64.powf((need * 4.0).log2().floor().max(0.0)) / 4.0), w)
     }
@@ -617,7 +685,7 @@ impl App {
             if let Some(e) = near.and_then(|k| self.thumb_tex.get_mut(&k)) {
                 e.1 = now;
                 let r = Rect::from_min_size(pos2(to_x(t), cr.top()), vec2(w, cr.height()));
-                pc.image(e.0.id(), r, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::from_gray(205));
+                pc.image(e.0.id(), r, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::from_gray(225));
             }
             t += step;
         }
@@ -663,10 +731,10 @@ impl App {
         let fps = self.tl.fps;
         if let Some((a, b)) = self.tl.range() {
             let r = Rect::from_x_y_ranges(self.view.x(body, a)..=self.view.x(body, b), body.y_range());
-            p.rect_filled(r, 0.0, ACCENT.gamma_multiply(0.10));
-            p.rect_filled(Rect::from_min_max(r.min, pos2(r.right(), ruler.bottom())), 0.0, ACCENT.gamma_multiply(0.30));
+            p.rect_filled(r, 0.0, Color32::from_white_alpha(14));
+            p.rect_filled(Rect::from_min_max(r.min, pos2(r.right(), ruler.bottom())), 0.0, Color32::from_white_alpha(34));
             for x in [r.left(), r.right()] {
-                p.vline(x, body.y_range(), Stroke::new(1.0, ACCENT.gamma_multiply(0.7)));
+                p.vline(x, body.y_range(), Stroke::new(1.0, Color32::from_white_alpha(150)));
             }
         }
         // Подписи не чаще, чем через 90 точек.
@@ -680,10 +748,10 @@ impl App {
         while self.view.x(body, t) < body.right() {
             for k in 0..sub {
                 let x = self.view.x(body, t + step / sub * k);
-                p.vline(x, ruler.bottom() - if k == 0 { 9.0 } else { 4.0 }..=ruler.bottom(), Stroke::new(1.0, if k == 0 { MUTED } else { FAINT }));
+                p.vline(x, ruler.bottom() - if k == 0 { 11.0 } else { 5.0 }..=ruler.bottom() - 1.0, Stroke::new(1.0, mix(PANEL, FAINT, if k == 0 { 0.95 } else { 0.5 })));
             }
             let s = if step >= SEC { let s = t / SEC; format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { timecode(t, fps) };
-            p.text(pos2(self.view.x(body, t) + 4.0, ruler.top() + 9.0), Align2::LEFT_CENTER, s, font(11.5), MUTED);
+            p.text(pos2(self.view.x(body, t) + 5.0, ruler.top() + 13.0), Align2::LEFT_CENTER, s, font(11.5), MUTED);
             t += step;
         }
         for m in &self.tl.markers {
@@ -696,7 +764,7 @@ impl App {
         }
         if let Some(Drag::Band(o, _)) = &self.view.drag {
             if let Some(q) = self.ctx.input(|i| i.pointer.latest_pos()) {
-                p.rect(Rect::from_two_pos(*o, q), 2.0, ACCENT.gamma_multiply(0.12), Stroke::new(1.0, ACCENT), StrokeKind::Inside);
+                p.rect(Rect::from_two_pos(*o, q), 2.0, Color32::from_white_alpha(18), Stroke::new(1.0, Color32::from_white_alpha(140)), StrokeKind::Inside);
             }
         }
         // На крупном масштабе показываем ширину текущего кадра.
@@ -706,8 +774,8 @@ impl App {
         if w > 6.0 && self.player.speed() == 0 {
             p.rect_filled(Rect::from_x_y_ranges(x..=x + w, ruler.bottom()..=body.bottom()), 0.0, ACCENT.gamma_multiply(0.13));
         }
-        p.vline(x, ruler.top() + 6.0..=body.bottom(), Stroke::new(2.0, ACCENT));
-        p.add(Shape::convex_polygon(vec![pos2(x - 7.0, ruler.top() + 3.0), pos2(x + 7.0, ruler.top() + 3.0), pos2(x + 7.0, ruler.top() + 11.0), pos2(x, ruler.top() + 19.0), pos2(x - 7.0, ruler.top() + 11.0)], ACCENT, Stroke::NONE));
+        p.vline(x, ruler.bottom() - 8.0..=body.bottom(), Stroke::new(1.5, ACCENT));
+        p.add(Shape::convex_polygon(vec![pos2(x - 6.5, ruler.bottom() - 17.0), pos2(x + 6.5, ruler.bottom() - 17.0), pos2(x + 6.5, ruler.bottom() - 8.0), pos2(x, ruler.bottom() - 1.0), pos2(x - 6.5, ruler.bottom() - 8.0)], ACCENT, Stroke::NONE));
     }
 
     fn heads(&mut self, ui: &mut Ui, lay: &Layout, area: Rect) {
@@ -715,21 +783,22 @@ impl App {
         ui.scope(|ui| {
             ui.set_clip_rect(clip);
             for (l, r) in &lay.lanes {
-                let h = Rect::from_min_max(pos2(area.left() + 8.0, r.top()), pos2(area.left() + HEAD - 6.0, r.bottom()));
+                let h = Rect::from_min_max(pos2(area.left() + 4.0, r.top()), pos2(area.left() + HEAD - 2.0, r.bottom()));
                 match l {
                     Lane::V => {
-                        ui.painter().rect_filled(h, 5.0, mix(BG, RAISED, 0.6));
-                        ui.painter().rect_filled(Rect::from_min_size(h.min, vec2(4.0, h.height())), 2.0, mix(VIDEO, Color32::WHITE, 0.2));
-                        ui.painter().text(h.left_center() + vec2(14.0, 0.0), Align2::LEFT_CENTER, "Видео", font(14.0), TEXT);
+                        ui.painter().rect_filled(h, 5.0, RAISED);
+                        chip(ui.painter(), pos2(h.left() + 9.0, h.center().y - 10.0), "V", VIDEO);
+                        ui.painter().text(h.left_center() + vec2(46.0, 0.0), Align2::LEFT_CENTER, "Видео", font(13.5), TEXT);
                     }
                     Lane::A(i) => self.audio_head(ui, *i, h),
                 }
             }
             if let Some((_, last)) = lay.lanes.last().filter(|_| self.tl.tracks.len() < MAX_TRACKS) {
-                let r = Rect::from_min_size(pos2(area.left() + 8.0, last.bottom() + 5.0), vec2(HEAD - 14.0, 24.0));
+                let r = Rect::from_min_size(pos2(area.left() + 4.0, last.bottom() + 5.0), vec2(HEAD - 6.0, 24.0));
                 let resp = ui.interact(r, ui.scope_id().with("add_track"), Sense::click());
-                ui.painter().rect_filled(r, 5.0, if resp.hovered() { HOVER } else { PANEL });
-                ui.painter().text(r.center(), Align2::CENTER_CENTER, "+ дорожка звука", font(12.5), if resp.hovered() { TEXT } else { MUTED });
+                let k = ui.ctx().animate_bool_with_time(resp.id.with("h"), resp.hovered(), 0.12);
+                ui.painter().rect_filled(r, 5.0, mix(PANEL, RAISED, k));
+                ui.painter().text(r.center(), Align2::CENTER_CENTER, "Добавить дорожку", font(12.5), mix(FAINT, TEXT, k));
                 if resp.clicked() {
                     self.edit(|l| l.tracks.push(Track::default()));
                 }
@@ -739,11 +808,13 @@ impl App {
     fn audio_head(&mut self, ui: &mut Ui, i: usize, h: Rect) {
         let t = self.tl.tracks[i].clone();
         let resp = ui.interact(h, ui.scope_id().with(("head", i)), Sense::click());
-        ui.painter().rect_filled(h, 5.0, if self.track == i { RAISED } else { mix(BG, RAISED, 0.6) });
-        ui.painter().rect_filled(Rect::from_min_size(h.min, vec2(4.0, h.height())), 2.0, track(i));
-        let top = h.top() + h.height() / 2.0 - 11.0;
+        let k = ui.ctx().animate_bool_with_time(resp.id.with("h"), resp.hovered(), 0.12);
+        ui.painter().rect_filled(h, 5.0, if self.track == i { mix(RAISED, HOVER, 0.75) } else { mix(RAISED, HOVER, k * 0.4) });
+        let top = h.center().y - 11.0;
+        chip(ui.painter(), pos2(h.left() + 9.0, h.center().y - 10.0), &format!("A{}", i + 1), track(i));
+        let x = h.left() + 46.0;
         if let Some((_, mut s)) = self.view.rename.take_if(|(k, _)| *k == i) {
-            let r = ui.put(Rect::from_min_size(pos2(h.left() + 8.0, top - 11.0), vec2(h.width() - 14.0, 22.0)), TextEdit::singleline(&mut s).font(font(13.0)));
+            let r = ui.put(Rect::from_min_max(pos2(x - 4.0, top - 11.0), pos2(h.right() - 6.0, top + 11.0)), TextEdit::singleline(&mut s).hint_text(format!("Дорожка {}", i + 1)).font(font(13.0)));
             if !r.has_focus() && !r.lost_focus() {
                 r.request_focus();
             }
@@ -753,68 +824,127 @@ impl App {
                 self.view.rename = Some((i, s));
             }
         } else {
-            let p = ui.painter().with_clip_rect(h.shrink2(vec2(4.0, 0.0)));
-            p.text(pos2(h.left() + 14.0, top), Align2::LEFT_CENTER, track_name(&t, i), font(13.5), if t.mute { FAINT } else { TEXT });
+            let p = ui.painter().with_clip_rect(Rect::from_min_max(pos2(x, h.top()), pos2(h.right() - 6.0, h.bottom())).intersect(ui.clip_rect()));
+            p.text(pos2(x, top), Align2::LEFT_CENTER, fit_text(ui, &track_name(&t, i), font(13.5), h.right() - 8.0 - x), font(13.5), if t.mute { FAINT } else { TEXT });
         }
-        let y = top + 12.0;
-        let b = |k: f32| Rect::from_min_size(pos2(h.left() + 13.0 + k * 28.0, y), vec2(24.0, 19.0));
+        let b = |k: f32| Rect::from_min_size(pos2(x + k * 27.0, top + 11.0), vec2(24.0, 19.0));
         if letter(ui, b(0.0), ui.scope_id().with(("m", i)), "M", t.mute, YELLOW, "Заглушить дорожку").clicked() {
             self.edit(|l| l.tracks[i].mute = !t.mute);
         }
         if letter(ui, b(1.0), ui.scope_id().with(("s", i)), "S", t.solo, GREEN, "Слушать только эту дорожку").clicked() {
             self.edit(|l| l.tracks[i].solo = !t.solo);
         }
-        ui.painter().text(pos2(h.right() - 8.0, y + 9.5), Align2::RIGHT_CENTER, db_text(t.gain), font(11.5), MUTED);
+        ui.painter().text(pos2(h.right() - 9.0, top + 20.5), Align2::RIGHT_CENTER, db_text(t.gain), font(11.5), MUTED);
         if resp.clicked() {
             self.track = i;
         }
         if resp.double_clicked() {
-            self.view.rename = Some((i, track_name(&t, i)));
+            self.view.rename = Some((i, t.name.clone()));
         }
         resp.context_menu(|ui| {
-            if ui.button("Переименовать").clicked() {
-                self.view.rename = Some((i, track_name(&t, i)));
-                ui.close();
-            }
-            if ui.add_enabled(self.tl.tracks.len() > 1, Button::new("Удалить дорожку")).clicked() {
-                self.edit(|l| l.remove_track(i));
-                ui.close();
-            }
+            menu(ui, |ui| {
+                ui.set_width(200.0);
+                if ui.add(Button::new("Переименовать").min_size(vec2(200.0, 28.0))).clicked() {
+                    self.view.rename = Some((i, t.name.clone()));
+                    ui.close();
+                }
+                if ui.add_enabled(self.tl.tracks.len() > 1, Button::new("Удалить дорожку").min_size(vec2(200.0, 28.0))).clicked() {
+                    self.edit(|l| l.remove_track(i));
+                    ui.close();
+                }
+            })
         });
     }
 
-    /// Полоса снизу: вся запись целиком и видимая часть.
+    /// Полоса масштаба, как в Premiere: середину двигаем, за круглые концы меняем масштаб.
     fn minimap(&mut self, ui: &mut Ui, r: Rect) {
         let resp = ui.interact(r, ui.scope_id().with("map"), Sense::click_and_drag());
         let vis = self.view.width / self.view.zoom;
         let total = (to_secs(self.tl.dur()) * 1.02).max(self.view.scroll + vis).max(0.1);
         let k = r.width() as f64 / total;
-        let p = ui.painter();
-        p.rect_filled(r, 4.0, BG);
-        for c in &self.tl.video {
-            let a = r.left() + (to_secs(c.start) * k) as f32;
-            p.rect_filled(Rect::from_x_y_ranges(a..=(a + (to_secs(c.dur) * k) as f32 - 0.5).max(a + 0.5), r.center().y - 1.5..=r.center().y + 1.5), 0.0, mix(BG, VIDEO, 0.9));
-        }
-        let w = ((vis * k) as f32).max(24.0).min(r.width());
-        let x = (r.left() + (self.view.scroll * k) as f32).min(r.right() - w);
-        let th = Rect::from_min_size(pos2(x, r.top()), vec2(w, r.height()));
+        let d = r.height();
+        let w = ((vis * k) as f32).max(d * 2.0 + 10.0).min(r.width());
+        let x = (r.left() + (self.view.scroll * k) as f32).min(r.right() - w).max(r.left());
+        let th = Rect::from_min_size(pos2(x, r.top()), vec2(w, d));
+        let ends = [th.left_center() + vec2(d / 2.0, 0.0), th.right_center() - vec2(d / 2.0, 0.0)];
+        let over = resp.hover_pos().and_then(|p| ends.iter().position(|e| e.distance(p) < d * 0.75));
         if let Some(pos) = resp.interact_pointer_pos() {
             if resp.drag_started() || resp.clicked() {
-                let off = if th.contains(pos) { (pos.x - th.left()) as f64 } else { w as f64 / 2.0 };
-                self.view.drag = Some(Drag::Map(off));
+                let from = ui.input(|i| i.pointer.press_origin()).unwrap_or(pos);
+                self.view.drag = Some(match ends.iter().position(|e| e.distance(from) < d * 0.75) {
+                    Some(0) => Drag::MapEnd(true, self.view.scroll + vis),
+                    Some(_) => Drag::MapEnd(false, self.view.scroll),
+                    None => Drag::Map(if th.contains(from) { (from.x - th.left()) as f64 } else { w as f64 / 2.0 }),
+                });
             }
-            if let Some(Drag::Map(off)) = self.view.drag {
-                self.view.scroll = (((pos.x - r.left()) as f64 - off) / k).clamp(0.0, (total - vis).max(0.0));
-                self.view.fitted = false;
+            let t = ((pos.x - r.left()) as f64 / k).max(0.0);
+            match self.view.drag {
+                Some(Drag::Map(off)) => {
+                    self.view.scroll = (((pos.x - r.left()) as f64 - off) / k).clamp(0.0, (total - vis).max(0.0));
+                    self.view.fitted = false;
+                }
+                Some(Drag::MapEnd(left, fixed)) if resp.dragged() => {
+                    let span = if left { fixed - t } else { t - fixed }.max(self.view.width / 6000.0).min(total);
+                    self.view.zoom = self.view.width / span;
+                    self.view.scroll = if left { (fixed - span).max(0.0) } else { fixed };
+                    self.view.fitted = false;
+                }
+                _ => {}
             }
         }
-        if !ui.input(|i| i.pointer.any_down()) && matches!(self.view.drag, Some(Drag::Map(_))) {
+        if !ui.input(|i| i.pointer.any_down()) && matches!(self.view.drag, Some(Drag::Map(_) | Drag::MapEnd(..))) {
             self.view.drag = None;
         }
-        p.rect_filled(th, 4.0, if resp.hovered() || resp.dragged() { TEXT.gamma_multiply(0.30) } else { TEXT.gamma_multiply(0.17) });
+        if over.is_some() || matches!(self.view.drag, Some(Drag::MapEnd(..))) {
+            ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+        }
+        let h = ui.ctx().animate_bool_with_time(resp.id.with("h"), resp.hovered() || resp.dragged(), 0.12);
+        let p = ui.painter();
+        p.rect_filled(r, d / 2.0, WELL);
+        let bar = mix(HOVER, FAINT, 0.15 + 0.35 * h);
+        p.rect_filled(th, d / 2.0, bar);
         let hx = r.left() + (to_secs(self.player.time()) * k) as f32;
-        p.vline(hx, r.y_range(), Stroke::new(1.5, ACCENT));
+        p.vline(hx, r.top() + 2.0..=r.bottom() - 2.0, Stroke::new(1.5, ACCENT));
+        for (i, e) in ends.iter().enumerate() {
+            p.circle_filled(*e, d / 2.0 - 2.5, if over == Some(i) { Color32::WHITE } else { mix(WELL, bar, 0.25) });
+            p.circle_stroke(*e, d / 2.0 - 2.5, Stroke::new(1.5, mix(bar, TEXT, 0.6)));
+        }
+        resp.tip("Середину двигай, за концы меняй масштаб");
     }
+}
+
+/// Место под волну внутри дорожки: ниже полоски имени.
+fn wave_rect(lane: Rect) -> Rect {
+    Rect::from_min_max(pos2(lane.left(), lane.top() + NAME + 3.0), pos2(lane.right(), lane.bottom() - 2.0))
+}
+fn gain_y(r: Rect, db: f32) -> f32 {
+    r.center().y - db.clamp(-SWING, SWING) / (SWING * 2.0) * r.height()
+}
+/// Цветной ярлык дорожки: V, A1, A2...
+fn chip(p: &Painter, at: Pos2, text: &str, color: Color32) {
+    let r = Rect::from_min_size(at, vec2(28.0, 20.0));
+    p.rect_filled(r, 5.0, mix(RAISED, color, 0.45));
+    p.text(r.center(), Align2::CENTER_CENTER, text, bold(11.5), mix(color, Color32::WHITE, 0.75));
+}
+/// Магнит нарисован сами: в системном наборе значков его нет.
+fn magnet(ui: &mut Ui, on: bool) -> Response {
+    let (r, resp) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::click());
+    let k = ui.ctx().animate_bool_with_time(resp.id.with("h"), resp.hovered(), 0.12);
+    if on {
+        ui.painter().rect_filled(r, 8.0, ACCENT.gamma_multiply(0.20 + 0.08 * k));
+    } else if k > 0.0 {
+        ui.painter().rect_filled(r, 8.0, Color32::from_white_alpha((22.0 * k) as u8));
+    }
+    let col = if on { mix(ACCENT, Color32::WHITE, 0.25) } else { mix(Color32::from_gray(208), Color32::WHITE, k) };
+    let c = r.center() + vec2(0.0, 1.0);
+    let mut v = vec![c + vec2(-5.5, -7.0), c + vec2(-5.5, 0.0)];
+    v.extend((0..=12).map(|i| c + 5.5 * Vec2::angled(std::f32::consts::PI * (1.0 - i as f32 / 12.0))));
+    v.push(c + vec2(5.5, -7.0));
+    ui.painter().line(v, Stroke::new(3.0, col));
+    for d in [-5.5, 5.5] {
+        ui.painter().hline(c.x + d - 2.2..=c.x + d + 2.2, c.y - 4.2, Stroke::new(1.4, if on { mix(PANEL, ACCENT, 0.2) } else { PANEL }));
+    }
+    resp
 }
 
 pub fn track_name(t: &Track, i: usize) -> String {

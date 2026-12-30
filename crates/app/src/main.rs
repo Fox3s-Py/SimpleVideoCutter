@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 mod app;
 mod export_ui;
+mod glass;
 mod mixer_ui;
 #[cfg(feature = "robot")]
 mod robot;

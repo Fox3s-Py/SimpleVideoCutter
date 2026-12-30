@@ -18,9 +18,27 @@ const FRAG: &str = "#version 330
 uniform sampler2D ty, tu, tv;
 uniform mat3 m;
 uniform vec3 off;
+uniform float glow;
 in vec2 uv;
 out vec4 c;
+vec3 soft(vec2 p) {
+    vec3 s = vec3(0.0);
+    float w = 0.0;
+    for (int y = -2; y <= 2; y++) for (int x = -2; x <= 2; x++) {
+        float k = exp(-float(x * x + y * y) / 3.0);
+        vec2 q = clamp(p + vec2(x, y) * 0.055, 0.02, 0.98);
+        s += k * vec3(textureLod(ty, q, 5.5).r, textureLod(tu, q, 4.5).r, textureLod(tv, q, 4.5).r);
+        w += k;
+    }
+    return clamp(m * (s / w - off), 0.0, 1.0);
+}
 void main() {
+    if (glow > 0.0) {
+        vec2 e = smoothstep(0.0, 0.16, min(uv, 1.0 - uv));
+        float a = glow * e.x * e.y;
+        c = vec4(soft(uv) * a, a);
+        return;
+    }
     if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) { c = vec4(0.0, 0.0, 0.0, 1.0); return; }
     c = vec4(clamp(m * (vec3(texture(ty, uv).r, texture(tu, uv).r, texture(tv, uv).r) - off), 0.0, 1.0), 1.0);
 }";
@@ -41,10 +59,17 @@ pub struct Screen(Arc<Mutex<Gl>>);
 impl Screen {
     /// `uv` - видимая часть кадра: `[x0, y0, x1, y1]`.
     pub fn paint(&self, f: Frame, uv: [f32; 4]) -> egui_glow::CallbackFn {
+        self.draw(f, uv, 0.0)
+    }
+    /// Размытый отсвет кадра: им подсвечено место вокруг картинки.
+    pub fn glow(&self, f: Frame, k: f32) -> egui_glow::CallbackFn {
+        self.draw(f, [0.0, 0.0, 1.0, 1.0], k)
+    }
+    fn draw(&self, f: Frame, uv: [f32; 4], glow: f32) -> egui_glow::CallbackFn {
         let g = self.0.clone();
         egui_glow::CallbackFn::new(move |info, p| {
             let mut g = g.lock().unwrap();
-            unsafe { g.draw(p.gl(), &f, uv, info.viewport_in_pixels().width_px) }
+            unsafe { g.draw(p.gl(), &f, uv, info.viewport_in_pixels().width_px, glow) }
         })
     }
 }
@@ -75,7 +100,7 @@ impl Gl {
         }
     }
 
-    unsafe fn draw(&mut self, gl: &glow::Context, f: &Frame, uv: [f32; 4], width_px: i32) {
+    unsafe fn draw(&mut self, gl: &glow::Context, f: &Frame, uv: [f32; 4], width_px: i32, glow: f32) {
         unsafe {
             if self.prog.is_none() && !self.failed {
                 self.init(gl);
@@ -83,7 +108,7 @@ impl Gl {
             let Some(p) = self.prog.filter(|_| !self.failed) else { return };
             let (w, h) = (f.av.w(), f.av.h());
             let fresh = self.shown.as_ref().is_none_or(|s| !Arc::ptr_eq(s, &f.av));
-            let small = w as f32 * (uv[2] - uv[0]) > width_px as f32 * 2.0;
+            let small = glow > 0.0 || w as f32 * (uv[2] - uv[0]) > width_px as f32 * 2.0;
             for i in 0..3 {
                 gl.active_texture(glow::TEXTURE0 + i as u32);
                 gl.bind_texture(glow::TEXTURE_2D, self.tex[i]);
@@ -135,7 +160,13 @@ impl Gl {
             for (i, n) in ["ty", "tu", "tv"].iter().enumerate() {
                 gl.uniform_1_i32(at(n).as_ref(), i as i32);
             }
-            gl.disable(glow::BLEND);
+            gl.uniform_1_f32(at("glow").as_ref(), glow);
+            if glow > 0.0 {
+                gl.enable(glow::BLEND);
+                gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
+            } else {
+                gl.disable(glow::BLEND);
+            }
             gl.bind_vertex_array(self.vao);
             gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
             gl.bind_vertex_array(None);

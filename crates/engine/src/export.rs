@@ -166,7 +166,7 @@ fn check_sources(scene: &Scene, s: &Settings) -> Result<()> {
         if !needed || !seen.insert((c.media, c.stream)) {
             continue;
         }
-        let m = scene.pool.get(&c.media).ok_or_else(|| anyhow!("Не найден исходный файл одного из клипов. Верни его на место или удали клип с линейки"))?;
+        let m = scene.pool.get(&c.media).ok_or_else(|| anyhow!("Не найден исходный файл одного из клипов. Верни его на место или удали клип с таймлайна"))?;
         if !m.path.exists() {
             bail!("Не найден исходный файл {}", m.path.display());
         }

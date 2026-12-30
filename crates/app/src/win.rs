@@ -17,6 +17,21 @@ unsafe extern "system" {
     fn GlobalFree(h: isize) -> isize;
 }
 
+#[link(name = "dwmapi")]
+unsafe extern "system" {
+    fn DwmSetWindowAttribute(w: isize, attr: u32, v: *const u32, n: u32) -> i32;
+}
+/// Заголовок окна в цвет программы. На Windows 10 цвет задать нельзя, там он просто тёмный.
+pub fn dark_title(w: &impl raw_window_handle::HasWindowHandle) {
+    let Ok(h) = w.window_handle() else { return };
+    if let raw_window_handle::RawWindowHandle::Win32(h) = h.as_raw() {
+        // Тёмный режим, цвет заголовка, цвет рамки, цвет текста (порядок байтов BGR).
+        for (attr, v) in [(20u32, 1u32), (35, 0x000F0F0F), (34, 0x002A2A2A), (36, 0x00B4B4B4)] {
+            unsafe { DwmSetWindowAttribute(h.hwnd.get(), attr, &v, 4) };
+        }
+    }
+}
+
 /// Кладёт сам файл в буфер обмена: в Discord или Telegram его остаётся вставить через Ctrl+V.
 pub fn copy_file(p: &Path) -> bool {
     // DROPFILES: смещение списка, точка, флаг, признак UTF-16, затем пути с двойным нулём в конце.

@@ -28,7 +28,7 @@
 ## Устройство
 - `crates/ff-sys` - привязки к FFmpeg 8.1.
 - `crates/engine` - чтение файлов, монтажная модель, звук, плеер, экспорт. Об интерфейсе не знает.
-- `crates/app` - окно программы на egui.
+- `crates/app` - окно программы на egui. Правила вида - в `DESIGN.md`.
 - `tools/robot.sh` - прогон программы по сценарию со снимками экрана (сборка: `cargo build --profile robot --features robot -p videocutter`).
 
 FFmpeg собран с x264 и x265, поэтому готовая папка распространяется на условиях GPL.

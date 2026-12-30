@@ -45,6 +45,7 @@ enum After {
     Project(PathBuf, bool),
 }
 
+#[derive(Default)]
 pub struct Meter {
     pub now: [f32; 2],
     pub hold: [f32; 2],
@@ -85,10 +86,11 @@ pub struct App {
     pub export: Option<ExportDialog>,
     help: bool,
     ask: Option<After>,
-    screen: Screen,
+    pub screen: Screen,
     /// Увеличение просмотра и точка в центре.
     look: (f32, Vec2),
-    goto: Option<String>,
+    /// Какое поле таймкода открыто для ввода и что в нём.
+    goto: Option<(u8, String)>,
     pub prefs: Prefs,
     title: String,
     pub mixer_scrolls: bool,
@@ -135,6 +137,7 @@ fn prefs_path() -> Option<PathBuf> {
 impl App {
     pub fn new(cc: &eframe::CreationContext, args: Vec<PathBuf>) -> Self {
         theme::install(&cc.egui_ctx);
+        crate::win::dark_title(cc);
         let ctx = cc.egui_ctx.clone();
         let (tl, pool) = (Arc::new(Timeline::default()), Arc::new(Pool::new()));
         let wake = || {
@@ -312,7 +315,7 @@ impl App {
             if self.tl.range().is_some() {
                 return self.cut_range(ripple);
             }
-            return self.say("Сначала выдели клип: щёлкни по нему на линейке");
+            return self.say("Сначала выдели клип: щёлкни по нему на таймлайне");
         }
         let s = std::mem::take(&mut self.sel);
         let at = s.iter().filter_map(|i| self.tl.find(*i)).map(|(_, c)| c.start).min().unwrap_or(0);
@@ -738,42 +741,42 @@ impl App {
 
     fn top_bar(&mut self, ui: &mut Ui) {
         ui.horizontal_centered(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            if text_button(ui, icon::OPEN, "Открыть", false, true).on_hover_text("Видео, звук или проект (Ctrl+O)").clicked() {
+            ui.spacing_mut().item_spacing.x = 3.0;
+            if text_button(ui, icon::OPEN, "Открыть", false, true).tip("Видео, звук или проект (Ctrl+O)").clicked() {
                 self.pick_files();
             }
-            ui.add_space(6.0);
+            ui.add_space(8.0);
             let some = !self.tl.is_empty();
-            if icon_button(ui, icon::NEW, 16.0, false, some, "Новый проект (Ctrl+N)").clicked() {
+            if icon_button(ui, icon::NEW, 15.0, false, some, "Новый проект (Ctrl+N)").clicked() {
                 self.leave(After::New);
             }
-            if icon_button(ui, icon::SAVE, 16.0, false, some, "Сохранить проект (Ctrl+S)").clicked() {
+            if icon_button(ui, icon::SAVE, 15.0, false, some, "Сохранить проект (Ctrl+S)").clicked() {
                 self.save(false);
             }
-            ui.add_space(6.0);
-            if icon_button(ui, icon::UNDO, 16.0, false, self.hist.can_undo(), "Отменить (Ctrl+Z)").clicked() {
+            ui.add_space(8.0);
+            if icon_button(ui, icon::UNDO, 15.0, false, self.hist.can_undo(), "Отменить (Ctrl+Z)").clicked() {
                 self.step_history(true);
             }
-            if icon_button(ui, icon::REDO, 16.0, false, self.hist.can_redo(), "Повторить (Ctrl+Shift+Z)").clicked() {
+            if icon_button(ui, icon::REDO, 15.0, false, self.hist.can_redo(), "Повторить (Ctrl+Shift+Z)").clicked() {
                 self.step_history(false);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if text_button(ui, icon::EXPORT, "Экспорт", true, some).on_hover_text("Сохранить готовый ролик (Ctrl+E)").clicked() {
+                if text_button(ui, icon::EXPORT, "Экспорт", true, some).tip("Сохранить готовый ролик (Ctrl+E)").clicked() {
                     self.open_export();
                 }
-                if icon_button(ui, icon::KEYS, 17.0, self.help, true, "Горячие клавиши (F1)").clicked() {
+                ui.add_space(6.0);
+                if icon_button(ui, icon::KEYS, 16.0, self.help, true, "Горячие клавиши (F1)").clicked() {
                     self.help = !self.help;
                 }
-                if some {
-                    let t = format!("{}×{}, {} к/с", self.tl.w, self.tl.h, trim_num(self.tl.fps.hz()));
-                    ui.add_space(8.0);
-                    ui.label(RichText::new(t).size(13.0).color(MUTED));
-                }
                 // Название по центру окна.
-                let name = if some { format!("{}{}", self.default_name(), if self.dirty { " •" } else { "" }) } else { "VideoCutter".into() };
-                let r = ui.max_rect();
-                let c = pos2(ui.ctx().content_rect().center().x, r.center().y);
-                ui.painter().with_clip_rect(Rect::from_center_size(c, vec2(420.0, 40.0))).text(c, Align2::CENTER_CENTER, name, font(14.0), MUTED);
+                if some {
+                    let c = pos2(ui.ctx().content_rect().center().x, ui.max_rect().center().y);
+                    let p = ui.painter().with_clip_rect(Rect::from_center_size(c, vec2(420.0, 40.0)));
+                    let r = p.text(c, Align2::CENTER_CENTER, self.default_name(), bold(13.5), TEXT);
+                    if self.dirty {
+                        p.circle_filled(pos2(r.right() + 10.0, c.y + 1.0), 3.0, MUTED);
+                    }
+                }
             });
         });
     }
@@ -784,17 +787,11 @@ impl App {
         let box_ = Rect::from_center_size(r.center(), vec2(r.width().min(620.0), r.height().min(340.0)));
         let resp = ui.interact(box_, ui.scope_id().with("drop"), Sense::click());
         let lit = hover || resp.hovered();
-        ui.painter().rect_filled(box_, 14.0, if lit { mix(PANEL, ACCENT, 0.08) } else { PANEL });
-        let dash = Shape::dashed_line(
-            &[box_.left_top(), box_.right_top(), box_.right_bottom(), box_.left_bottom(), box_.left_top()].map(|p| p + (box_.center() - p).normalized() * 8.0),
-            Stroke::new(1.5, if lit { ACCENT } else { LINE }),
-            8.0,
-            6.0,
-        );
-        ui.painter().extend(dash);
+        let glow = ui.ctx().animate_bool_with_time(resp.id.with("lit"), lit, 0.15);
+        ui.painter().rect(box_, 18.0, mix(WELL, RAISED, glow), Stroke::new(1.5, mix(LINE, FAINT, glow)), StrokeKind::Inside);
         let c = box_.center();
         let p = ui.painter();
-        p.text(c - vec2(0.0, 74.0), Align2::CENTER_CENTER, icon::FILM, icons(46.0), if lit { ACCENT } else { FAINT });
+        p.text(c - vec2(0.0, 74.0), Align2::CENTER_CENTER, icon::FILM, icons(44.0), mix(FAINT, TEXT, glow));
         p.text(c - vec2(0.0, 18.0), Align2::CENTER_CENTER, if self.busy > 0 { "Открываю..." } else { "Перетащи сюда запись" }, bold(22.0), TEXT);
         p.text(c + vec2(0.0, 14.0), Align2::CENTER_CENTER, "или щёлкни, чтобы выбрать файл. Подойдут MP4, MKV, MOV, звук, даже запись на сутки", font(14.0), MUTED);
         if resp.clicked() {
@@ -808,13 +805,13 @@ impl App {
         let mut open = None;
         let made = ui.scope_builder(UiBuilder::new().max_rect(row).layout(Layout::left_to_right(Align::Center)), |ui| {
             for (p, name) in &self.resume {
-                if text_button(ui, icon::UNDO, name, false, true).on_hover_text("Продолжить этот монтаж").clicked() {
+                if text_button(ui, icon::UNDO, name, false, true).tip("Продолжить этот монтаж").clicked() {
                     open = Some((p.clone(), true));
                 }
             }
             for p in self.prefs.recent.iter().filter(|p| p.exists()).take(1) {
                 let n: String = p.file_stem().unwrap_or_default().to_string_lossy().chars().take(22).collect();
-                if text_button(ui, "", &n, false, true).on_hover_text(p.display().to_string()).clicked() {
+                if text_button(ui, "", &n, false, true).tip(p.display().to_string()).clicked() {
                     open = Some((p.clone(), false));
                 }
             }
@@ -829,21 +826,32 @@ impl App {
     }
 
     fn preview(&mut self, ui: &mut Ui) {
-        let area = ui.available_rect_before_wrap();
-        let transport = 52.0;
-        let stage = Rect::from_min_max(area.min, pos2(area.right(), area.bottom() - transport)).shrink2(vec2(12.0, 10.0));
-        if self.tl.is_empty() {
-            ui.scope_builder(UiBuilder::new().max_rect(Rect::from_min_max(area.min, pos2(area.right(), area.bottom()))), |ui| self.welcome(ui));
+        let all = ui.available_rect_before_wrap();
+        let empty = self.tl.is_empty();
+        let area = Rect::from_min_max(all.min + vec2(6.0, 0.0), all.max - vec2(if empty { 6.0 } else { 3.0 }, 3.0));
+        panel(ui, area);
+        if empty {
+            ui.scope_builder(UiBuilder::new().max_rect(area), |ui| self.welcome(ui));
             return;
         }
+        heading(ui, pos2(area.left() + 16.0, area.top() + 20.0), "Просмотр", "");
+        let note = format!("{}×{}   {} к/с", self.tl.w, self.tl.h, trim_num(self.tl.fps.hz()));
+        ui.painter().text(pos2(area.right() - 16.0, area.top() + 20.0), Align2::RIGHT_CENTER, note, font(13.0), FAINT);
+
+        let stage = Rect::from_min_max(pos2(area.left() + 14.0, area.top() + 38.0), pos2(area.right() - 14.0, area.bottom() - 84.0));
         let k = (stage.width() / self.tl.w as f32).min(stage.height() / self.tl.h as f32);
         let screen = Rect::from_center_size(stage.center(), vec2(self.tl.w as f32, self.tl.h as f32) * k);
-        ui.painter().rect_filled(screen, 0.0, Color32::BLACK);
         let (f, _) = self.player.frame();
         #[cfg(feature = "robot")]
         if let Some(f) = &f {
             self.frames_seen.insert(f.pts);
         }
+        if let Some(f) = &f {
+            // Отсвет кадра вокруг картинки. Он же даёт стеклу пульта, что преломлять.
+            let halo = Rect::from_min_max(pos2(screen.left() - 90.0, screen.top() - 40.0), pos2(screen.right() + 90.0, area.bottom() + 24.0));
+            ui.painter().with_clip_rect(area).add(PaintCallback { rect: halo, callback: Arc::new(self.screen.glow(f.clone(), 0.34)) });
+        }
+        ui.painter().rect_filled(screen, 0.0, Color32::BLACK);
         let resp = ui.interact(screen, ui.scope_id().with("screen"), Sense::click_and_drag());
         // Колесо приближает картинку под курсором: удобно рассмотреть деталь на стоп-кадре.
         if let Some(p) = resp.hover_pos() {
@@ -866,35 +874,59 @@ impl App {
         let lim = 0.5 - 0.5 / self.look.0;
         self.look.1 = self.look.1.clamp(Vec2::splat(-lim), Vec2::splat(lim));
         if let Some(f) = f {
-            // Кадр вписан в размер проекта: у клипов другой формы по краям чёрные поля.
-            let t = self.player.time().min(self.tl.dur() - 1);
-            let v = self.tl.at(Lane::V, t).and_then(|c| self.pool.get(&c.media)).and_then(|m| m.video.clone());
-            let (w, h) = v.map_or((f.av.w(), f.av.h()), |v| (v.w, v.h));
-            let s = (self.tl.w as f32 / w as f32).min(self.tl.h as f32 / h as f32);
-            let part = vec2(w as f32 * s / self.tl.w as f32, h as f32 * s / self.tl.h as f32);
-            let half = 0.5 / self.look.0;
-            let uv = |x: f32, p: f32| (x + 0.5 - (1.0 - p) / 2.0) / p;
-            let (c, z) = (self.look.1, half);
-            let uv = [uv(c.x - z, part.x), uv(c.y - z, part.y), uv(c.x + z, part.x), uv(c.y + z, part.y)];
+            let uv = self.framing(&f, self.look.1, 0.5 / self.look.0);
             ui.painter().add(PaintCallback { rect: screen, callback: Arc::new(self.screen.paint(f, uv)) });
         }
         if self.look.0 > 1.01 {
-            let r = Rect::from_min_size(screen.left_top() + vec2(10.0, 10.0), vec2(56.0, 24.0));
-            ui.painter().rect_filled(r, 5.0, Color32::from_black_alpha(170));
-            ui.painter().text(r.center(), Align2::CENTER_CENTER, format!("{:.0}%", self.look.0 * 100.0), font(13.0), TEXT);
+            let r = Rect::from_min_size(screen.left_top() + vec2(12.0, 12.0), vec2(64.0, 28.0));
+            ui.painter().add(crate::glass::plate(r, 14.0, crate::glass::CLEAR, 1.0));
+            ui.painter().text(r.center(), Align2::CENTER_CENTER, format!("{:.0}%", self.look.0 * 100.0), bold(12.5), TEXT);
         }
-        let bar = Rect::from_min_max(pos2(area.left() + 16.0, area.bottom() - transport), pos2(area.right() - 16.0, area.bottom() - 4.0));
-        self.transport(ui, bar);
+        self.scrubber(ui, Rect::from_min_max(pos2(area.left() + 16.0, area.bottom() - 78.0), pos2(area.right() - 16.0, area.bottom() - 62.0)));
+        self.transport(ui, Rect::from_min_max(pos2(area.left() + 16.0, area.bottom() - 60.0), pos2(area.right() - 16.0, area.bottom() - 6.0)));
     }
 
-    fn transport(&mut self, ui: &mut Ui, bar: Rect) {
+    /// Видимая часть кадра. Кадр вписан в размер проекта: у клипов другой формы по краям чёрные поля.
+    pub fn framing(&self, f: &engine::video::Frame, c: Vec2, z: f32) -> [f32; 4] {
+        let t = self.player.time().min(self.tl.dur() - 1);
+        let v = self.tl.at(Lane::V, t).and_then(|c| self.pool.get(&c.media)).and_then(|m| m.video.clone());
+        let (w, h) = v.map_or((f.av.w(), f.av.h()), |v| (v.w, v.h));
+        let s = (self.tl.w as f32 / w as f32).min(self.tl.h as f32 / h as f32);
+        let part = vec2(w as f32 * s / self.tl.w as f32, h as f32 * s / self.tl.h as f32);
+        let uv = |x: f32, p: f32| (x + 0.5 - (1.0 - p) / 2.0) / p;
+        [uv(c.x - z, part.x), uv(c.y - z, part.y), uv(c.x + z, part.x), uv(c.y + z, part.y)]
+    }
+
+    /// Полоска перемотки под картинкой: весь ролик целиком, независимо от масштаба линейки.
+    fn scrubber(&mut self, ui: &mut Ui, r: Rect) {
+        let resp = ui.interact(r, ui.scope_id().with("scrub"), Sense::click_and_drag());
+        let dur = self.tl.dur().max(1);
+        let to_x = |t: T| r.left() + (t as f64 / dur as f64) as f32 * r.width();
+        if let Some(p) = resp.interact_pointer_pos().filter(|_| resp.is_pointer_button_down_on() || resp.dragged()) {
+            self.player.pause();
+            self.seek((((p.x - r.left()) / r.width()).clamp(0.0, 1.0) as f64 * dur as f64) as T);
+            self.view.follow = true;
+        }
+        let k = ui.ctx().animate_bool_with_time(resp.id.with("h"), resp.hovered() || resp.dragged(), 0.12);
+        let (y, h) = (r.center().y, 1.5 + k);
+        let p = ui.painter();
+        p.rect_filled(Rect::from_x_y_ranges(r.x_range(), y - h..=y + h), h, Color32::from_white_alpha(34));
+        if let Some((a, b)) = self.tl.range() {
+            p.rect_filled(Rect::from_x_y_ranges(to_x(a)..=to_x(b), y - h - 1.0..=y + h + 1.0), h, Color32::from_white_alpha(95));
+        }
+        for m in &self.tl.markers {
+            p.circle_filled(pos2(to_x(*m), y), 2.5, YELLOW);
+        }
+        let x = to_x(self.player.time().min(dur));
+        p.circle_filled(pos2(x, y), 5.0 + 1.5 * k, ACCENT);
+    }
+
+    /// Таймкод, который можно ввести с клавиатуры. `which` различает поля в просмотре и на линейке.
+    pub fn timecode_field(&mut self, ui: &mut Ui, r: Rect, which: u8, size: f32) {
         let fps = self.tl.fps;
-        let t = self.player.time();
-        // Слева время, его можно ввести с клавиатуры.
-        let left = Rect::from_min_size(bar.min, vec2(150.0, bar.height()));
-        if let Some(mut s) = self.goto.take() {
-            let r = ui.put(Rect::from_center_size(left.center(), vec2(140.0, 30.0)), TextEdit::singleline(&mut s).font(mono(17.0)));
-            r.request_focus();
+        if let Some((_, mut s)) = self.goto.take_if(|g| g.0 == which) {
+            let e = ui.put(Rect::from_center_size(r.center(), vec2(r.width(), 28.0)), TextEdit::singleline(&mut s).font(bold(size - 1.0)).align(Align2::LEFT_CENTER));
+            e.request_focus();
             if ui.input(|i| i.key_pressed(Key::Enter)) {
                 match parse_timecode(&s, fps) {
                     Some(t) => {
@@ -903,49 +935,85 @@ impl App {
                     }
                     None => self.say("Время пишется так: 1:02:03 или 45,5"),
                 }
-                r.surrender_focus();
-            } else if ui.input(|i| i.key_pressed(Key::Escape) || (i.pointer.any_pressed() && !r.hovered())) {
-                r.surrender_focus();
+                e.surrender_focus();
+            } else if ui.input(|i| i.key_pressed(Key::Escape) || (i.pointer.any_pressed() && !e.hovered())) {
+                e.surrender_focus();
             } else {
-                self.goto = Some(s);
+                self.goto = Some((which, s));
             }
-        } else {
-            let resp = ui.interact(left, ui.scope_id().with("tc"), Sense::click()).on_hover_text("Щёлкни, чтобы ввести время");
-            ui.painter().text(left.left_center(), Align2::LEFT_CENTER, timecode(t, fps), mono(19.0), if resp.hovered() { Color32::WHITE } else { TEXT });
-            if resp.clicked() {
-                self.player.pause();
-                self.goto = Some(String::new());
-            }
+            return;
         }
+        let resp = ui.interact(r, ui.scope_id().with(("tc", which)), Sense::click()).on_hover_cursor(CursorIcon::Text);
+        let col = if resp.hovered() { mix(ACCENT, Color32::WHITE, 0.35) } else { ACCENT };
+        ui.painter().text(r.left_center(), Align2::LEFT_CENTER, timecode(self.player.time(), fps), bold(size), col);
+        if resp.tip("Щёлкни, чтобы ввести время").clicked() {
+            self.player.pause();
+            self.goto = Some((which, String::new()));
+        }
+    }
+
+    fn transport(&mut self, ui: &mut Ui, bar: Rect) {
+        let fps = self.tl.fps;
         let sp = self.player.speed();
-        let mid = Rect::from_center_size(bar.center(), vec2(330.0, bar.height()));
-        ui.scope_builder(UiBuilder::new().max_rect(mid).layout(Layout::left_to_right(Align::Center).with_main_align(Align::Center)), |ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            if icon_button(ui, icon::PREV, 16.0, false, true, "К предыдущей склейке (↑)").clicked() {
+        self.timecode_field(ui, Rect::from_min_size(bar.min, vec2(136.0, bar.height())), 0, 17.0);
+        ui.painter().text(bar.right_center(), Align2::RIGHT_CENTER, timecode(self.tl.dur(), fps), font(15.0), MUTED);
+
+        // Пульт на стекле. В узком окне остаётся только главное.
+        let wide = bar.width() > 720.0;
+        // Ширину ряда кнопок знаем с прошлой отрисовки: по ней и размер стекла, и центровка.
+        let key = Id::unique("transport").with(wide);
+        let w: f32 = ui.data(|d| d.get_temp(key)).unwrap_or(390.0);
+        let pill = Rect::from_center_size(bar.center(), vec2(w + 20.0, 50.0));
+        ui.painter().add(crate::glass::plate(pill, 25.0, crate::glass::CLEAR, 1.0));
+        let row = Rect::from_min_size(pill.min + vec2(10.0, 0.0), vec2(600.0, pill.height()));
+        let made = ui.scope_builder(UiBuilder::new().max_rect(row).layout(Layout::left_to_right(Align::Center)), |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            if wide {
+                if bracket(ui, true, self.tl.mark_in.is_some()).tip("Начало отрезка здесь (I)").clicked() {
+                    self.mark(true);
+                }
+                if bracket(ui, false, self.tl.mark_out.is_some()).tip("Конец отрезка здесь (O)").clicked() {
+                    self.mark(false);
+                }
+                ui.add_space(14.0);
+            }
+            if icon_button(ui, icon::PREV, 15.0, false, true, "К предыдущей склейке (↑)").clicked() {
                 self.jump(self.tl.edits(), false);
             }
-            if icon_button(ui, icon::LEFT, 16.0, false, true, "Кадр назад (←), 10 кадров - Shift+←").clicked() {
+            if icon_button(ui, icon::LEFT, 15.0, false, true, "Кадр назад (←), 10 кадров - Shift+←").clicked() {
                 self.step(-1);
             }
-            let (r, resp) = ui.allocate_exact_size(vec2(42.0, 42.0), Sense::click());
-            ui.painter().circle_filled(r.center(), 20.0, if resp.hovered() { Color32::WHITE } else { TEXT });
-            ui.painter().text(r.center(), Align2::CENTER_CENTER, if sp != 0 { icon::PAUSE } else { icon::PLAY }, icons(17.0), BG);
-            if resp.on_hover_text("Воспроизвести или остановить (пробел). J, K, L - назад, стоп, вперёд").clicked() {
+            let (r, resp) = ui.allocate_exact_size(vec2(52.0, 40.0), Sense::click());
+            let h = ui.ctx().animate_bool_with_time(resp.id.with("h"), resp.hovered(), 0.12);
+            let press = if resp.is_pointer_button_down_on() { 0.95 } else { 1.0 };
+            ui.painter().circle_filled(r.center(), 19.0 * press, mix(TEXT, Color32::WHITE, h));
+            ui.painter().text(r.center(), Align2::CENTER_CENTER, if sp != 0 { icon::PAUSE } else { icon::PLAY }, icons(16.0), BG);
+            if resp.tip("Воспроизвести или остановить (пробел). J, K, L - назад, стоп, вперёд").clicked() {
                 self.toggle_play();
             }
-            if icon_button(ui, icon::RIGHT, 16.0, false, true, "Кадр вперёд (→), 10 кадров - Shift+→").clicked() {
+            if icon_button(ui, icon::RIGHT, 15.0, false, true, "Кадр вперёд (→), 10 кадров - Shift+→").clicked() {
                 self.step(1);
             }
-            if icon_button(ui, icon::NEXT, 16.0, false, true, "К следующей склейке (↓)").clicked() {
+            if icon_button(ui, icon::NEXT, 15.0, false, true, "К следующей склейке (↓)").clicked() {
                 self.jump(self.tl.edits(), true);
             }
+            if wide {
+                ui.add_space(14.0);
+                if icon_button(ui, icon::FLAG, 15.0, false, true, "Поставить или убрать метку (M)").clicked() {
+                    self.marker();
+                }
+                if icon_button(ui, icon::CUT, 15.0, false, true, "Разрезать под указателем (Ctrl+K)").clicked() {
+                    self.split_here();
+                }
+            }
         });
-        let p = ui.painter();
-        let mut x = bar.right();
-        let r = p.text(pos2(x, bar.center().y), Align2::RIGHT_CENTER, timecode(self.tl.dur(), fps), mono(15.0), MUTED);
-        x = r.left() - 14.0;
+        let real = made.response.rect.width();
+        if (real - w).abs() > 0.5 {
+            ui.data_mut(|d| d.insert_temp(key, real));
+            ui.ctx().request_repaint();
+        }
         if sp != 0 && sp != 1 {
-            p.text(pos2(x, bar.center().y), Align2::RIGHT_CENTER, format!("{sp}×"), bold(15.0), ACCENT);
+            ui.painter().text(pos2(pill.right() + 14.0, bar.center().y), Align2::LEFT_CENTER, format!("{sp}×"), bold(15.0), ACCENT);
         }
     }
 
@@ -958,9 +1026,19 @@ impl App {
             } else {
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
                 Area::new(Id::unique("toast")).order(Order::Tooltip).anchor(Align2::CENTER_TOP, vec2(0.0, 58.0)).show(ctx, |ui| {
-                    let hit = Frame::new().fill(RAISED).stroke(Stroke::new(1.0, if bad { RED } else { LINE })).corner_radius(8).inner_margin(Margin::symmetric(16, 10)).show(ui, |ui| {
-                        ui.set_max_width(620.0);
-                        ui.label(RichText::new(s).color(TEXT));
+                    let hit = ui.scope(|ui| {
+                        on_glass(ui, crate::glass::MENU, 18.0, 0.0, |ui| {
+                            Frame::new().inner_margin(Margin::symmetric(18, 10)).show(ui, |ui| {
+                                ui.set_max_width(620.0);
+                                ui.horizontal(|ui| {
+                                    if bad {
+                                        let (r, _) = ui.allocate_exact_size(vec2(8.0, 18.0), Sense::hover());
+                                        ui.painter().circle_filled(r.center(), 4.0, RED);
+                                    }
+                                    ui.add(Label::new(RichText::new(s).color(TEXT)).wrap());
+                                });
+                            });
+                        })
                     });
                     if hit.response.interact(Sense::click()).clicked() {
                         self.toast = None;
@@ -970,7 +1048,7 @@ impl App {
         }
         if self.busy > 0 && !self.tl.is_empty() {
             Area::new(Id::unique("busy")).order(Order::Tooltip).anchor(Align2::CENTER_TOP, vec2(0.0, 58.0)).show(ctx, |ui| {
-                Frame::new().fill(RAISED).corner_radius(8).inner_margin(Margin::symmetric(16, 10)).show(ui, |ui| ui.label("Открываю файл..."));
+                on_glass(ui, crate::glass::MENU, 18.0, 0.0, |ui| Frame::new().inner_margin(Margin::symmetric(18, 10)).show(ui, |ui| ui.label("Открываю файл...")));
             });
         }
         if ctx.input(|i| !i.raw.hovered_files.is_empty()) && !self.tl.is_empty() {
@@ -983,7 +1061,7 @@ impl App {
             self.help_window(ctx);
         }
         if let Some(what) = self.ask.clone() {
-            let m = Modal::new(Id::unique("ask")).frame(crate::theme::sheet()).show(ctx, |ui| {
+            let m = Modal::new(Id::unique("ask")).frame(crate::theme::sheet()).backdrop_color(Color32::from_black_alpha(90)).show(ctx, |ui| on_glass(ui, crate::glass::SHEET, 24.0, 24.0, |ui| {
                 ui.set_width(380.0);
                 ui.label(RichText::new("Сохранить проект?").font(bold(18.0)));
                 ui.label(RichText::new("В нём есть несохранённые изменения.").color(MUTED));
@@ -1001,7 +1079,7 @@ impl App {
                     }
                 });
                 act
-            });
+            }));
             match (m.inner, m.should_close()) {
                 (Some(0), _) => {
                     self.ask = None;
@@ -1027,9 +1105,9 @@ impl App {
             ("Просмотр", &[("Пробел", "Воспроизвести, остановить"), ("← →", "Кадр назад, вперёд"), ("Shift + ← →", "10 кадров"), ("J K L", "Назад, стоп, вперёд (ещё раз - быстрее)"), ("↑ ↓", "К склейке"), ("Home End", "В начало, в конец")]),
             ("Нарезка", &[("Ctrl + K", "Разрезать под указателем"), ("C, V", "Лезвие, выделение"), ("Q, W", "Отрезать начало, конец клипа до указателя"), ("Delete", "Удалить, оставив пустоту"), ("Shift + Delete", "Удалить и сомкнуть"), ("Alt + щелчок", "Выбрать только звук или только видео")]),
             ("Отрезок", &[("I, O", "Начало и конец отрезка"), ("X", "Снять отрезок"), ("M", "Поставить или убрать метку"), ("Shift + M", "К следующей метке")]),
-            ("Линейка", &[("Колесо", "Масштаб под курсором"), ("Shift + колесо", "Прокрутка"), ("\\", "Показать всё"), ("Колесо над названиями", "Прокрутка дорожек"), ("S", "Прилипание"), ("Ctrl + Z", "Отменить"), ("Ctrl + E", "Экспорт")]),
+            ("Таймлайн", &[("Колесо", "Масштаб под курсором"), ("Shift + колесо", "Прокрутка"), ("\\", "Показать всё"), ("Alt + колесо", "Прокрутка дорожек"), ("S", "Прилипание"), ("Ctrl + Z", "Отменить"), ("Ctrl + E", "Экспорт")]),
         ];
-        let m = Modal::new(Id::unique("help")).frame(crate::theme::sheet()).show(ctx, |ui| {
+        let m = Modal::new(Id::unique("help")).frame(crate::theme::sheet()).backdrop_color(Color32::from_black_alpha(90)).show(ctx, |ui| on_glass(ui, crate::glass::SHEET, 24.0, 24.0, |ui| {
             ui.set_width(760.0);
             ui.label(RichText::new("Горячие клавиши").font(bold(18.0)));
             ui.add_space(6.0);
@@ -1037,7 +1115,7 @@ impl App {
                 for (i, (title, rows)) in K.iter().enumerate() {
                     let ui = &mut cols[i % 2];
                     ui.spacing_mut().interact_size.y = 20.0;
-                    ui.label(RichText::new(*title).font(bold(14.0)).color(ACCENT));
+                    ui.label(RichText::new(*title).font(bold(14.0)).color(TEXT));
                     for (k, d) in *rows {
                         ui.horizontal(|ui| {
                             let (r, _) = ui.allocate_exact_size(vec2(112.0, 18.0), Sense::hover());
@@ -1048,7 +1126,7 @@ impl App {
                     ui.add_space(10.0);
                 }
             });
-        });
+        }));
         if m.should_close() {
             self.help = false;
         }
@@ -1056,7 +1134,7 @@ impl App {
 
     fn meters_tick(&mut self, dt: f32) {
         let p = self.player.peaks();
-        self.meters.resize_with(self.tl.tracks.len() + 1, || Meter { now: [0.0; 2], hold: [0.0; 2], since: [0.0; 2], clip: 0.0 });
+        self.meters.resize_with(self.tl.tracks.len() + 1, Meter::default);
         // Падение 30 дБ в секунду, пик держится полторы.
         let k = 10f32.powf(-30.0 * dt / 20.0);
         for (i, m) in self.meters.iter_mut().enumerate() {
@@ -1080,6 +1158,21 @@ impl App {
 pub fn trim_num(v: f64) -> String {
     let s = format!("{v:.2}").replace('.', ",");
     s.trim_end_matches('0').trim_end_matches(',').to_owned()
+}
+
+/// Скобка начала или конца отрезка.
+fn bracket(ui: &mut Ui, start: bool, on: bool) -> Response {
+    let (r, resp) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::click());
+    let k = ui.ctx().animate_bool_with_time(resp.id.with("h"), resp.hovered(), 0.12);
+    if k > 0.0 {
+        ui.painter().rect_filled(r, 8.0, Color32::from_white_alpha((22.0 * k) as u8));
+    }
+    let (c, d) = (r.center(), if start { 1.0 } else { -1.0 });
+    let col = if on { ACCENT } else { mix(Color32::from_gray(208), Color32::WHITE, k) };
+    let p = |x: f32, y: f32| c + vec2(x * d, y);
+    ui.painter().line(vec![p(1.0, -7.0), p(-3.0, -7.0), p(-3.0, 7.0), p(1.0, 7.0)], Stroke::new(1.6, col));
+    ui.painter().add(Shape::convex_polygon(vec![p(1.0, -3.5), p(5.0, 0.0), p(1.0, 3.5)], col, Stroke::NONE));
+    resp
 }
 
 impl eframe::App for App {
@@ -1107,17 +1200,16 @@ impl eframe::App for App {
         }
         self.meters_tick(ctx.input(|i| i.stable_dt).min(0.1));
 
-        Panel::top("top").exact_size(48.0).show_separator_line(false).frame(Frame::new().fill(BG).inner_margin(Margin::symmetric(12, 0))).show(ui, |ui| self.top_bar(ui));
+        Panel::top("top").exact_size(48.0).show_separator_line(false).frame(Frame::new().fill(BG).inner_margin(Margin::symmetric(10, 0))).show(ui, |ui| self.top_bar(ui));
         Panel::bottom("timeline")
             .resizable(true)
-            .default_size((ui.available_height() * 0.38).clamp(276.0, 340.0))
-            .size_range(210.0..=ui.available_height() - 240.0)
-            .frame(Frame::new().fill(PANEL))
+            .show_separator_line(false)
+            .default_size((ui.available_height() * 0.40).clamp(276.0, 420.0))
+            .size_range(210.0..=ui.available_height() - 250.0)
+            .frame(Frame::new().fill(BG))
             .show(ui, |ui| self.timeline(ui));
         if !self.tl.is_empty() {
-            let n = self.tl.tracks.len() as f32 + 1.0;
-            let w = (n * 92.0 + 24.0).clamp(340.0, 600.0);
-            Panel::right("mixer").exact_size(w).resizable(false).frame(Frame::new().fill(PANEL)).show(ui, |ui| self.mixer(ui));
+            Panel::right("mixer").exact_size(self.mixer_width()).resizable(false).show_separator_line(false).frame(Frame::new().fill(BG)).show(ui, |ui| self.mixer(ui));
         }
         CentralPanel::default().frame(Frame::new().fill(BG)).show(ui, |ui| self.preview(ui));
 
