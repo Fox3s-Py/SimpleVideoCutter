@@ -442,12 +442,12 @@ impl App {
     fn place(&mut self, m: &Arc<Media>, at: Option<T>) {
         let first = self.tl.is_empty();
         let at = if m.video.is_some() { self.tl.dur() } else { at.unwrap_or(self.player.time()) };
-        let mut ids = Ids::new();
-        self.edit(|l| ids = l.add_media(m, at));
+        self.edit(|l| {
+            l.add_media(m, at);
+        });
         self.view.fit = first || self.view.fitted;
-        if !first {
-            self.sel = ids;
-        }
+        // Новое не выделяем: иначе следующий разрез достался бы только ему, а не всем дорожкам.
+        self.sel.clear();
     }
     /// Проект заменяет текущий монтаж, поэтому сначала спрашиваем о несохранённом.
     pub fn open_project(&mut self, path: PathBuf, temp: bool) {

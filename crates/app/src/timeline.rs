@@ -146,7 +146,7 @@ impl App {
             self.view.razor = true;
         }
         ui.add_space(8.0);
-        if text_button(ui, "", "Разрезать", false, some).on_hover_text("Разрезать все дорожки под указателем (Ctrl+K)").clicked() {
+        if text_button(ui, "", "Разрезать", false, some).on_hover_text("Разрезать под указателем все дорожки, а если что-то выделено, то только выделенное (Ctrl+K)").clicked() {
             self.split_here();
         }
         let sel = !self.sel.is_empty();
