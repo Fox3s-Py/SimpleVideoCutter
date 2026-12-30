@@ -7,6 +7,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::*};
 use std::sync::{Arc, Condvar, Mutex};
 
+/// Идёт воспроизведение: волна читает диск вполсилы, чтобы картинка и звук не запинались.
+pub static PLAYING: AtomicBool = AtomicBool::new(false);
+
 /// Отсчётов звука в одном столбике: 200 столбиков в секунду.
 const STEP: usize = 240;
 const PER: usize = 2048;
@@ -142,7 +145,11 @@ fn work(i: Arc<Inner>, m: Arc<Media>, stream: i32, n: usize, wake: impl Fn()) {
         }
         let view = *i.view.lock().unwrap();
         let Some(k) = next(&i.tiles.lock().unwrap(), view, last) else { break };
+        let begun = std::time::Instant::now();
         r.read((k * PER * STEP) as i64, &mut buf);
+        if PLAYING.load(Relaxed) {
+            std::thread::sleep(begun.elapsed().mul_f32(3.0).min(std::time::Duration::from_millis(400)));
+        }
         let p = buf.chunks_exact(STEP * 2).map(|c| (c.iter().fold(0f32, |a, b| a.max(b.abs())).min(1.0) * 255.0).round() as u8).collect();
         i.tiles.lock().unwrap()[k] = Some(Tile::new(p));
         i.done.fetch_add(1, Relaxed);

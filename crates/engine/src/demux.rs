@@ -12,7 +12,7 @@ use anyhow::{Result, anyhow};
 use ff_sys::*;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub struct File {
@@ -22,6 +22,8 @@ pub struct File {
     /// Поток видео: в MKV таблица переходов есть только у него.
     video: Option<i32>,
     shared: Option<Mutex<Shared>>,
+    /// Сколько читателей ждут файл прямо сейчас: фоновое чтение при этом сразу его отпускает.
+    waiting: AtomicUsize,
     /// Восстановленная таблица ключевых кадров для оборванных записей.
     index: crate::media::Index,
 }
@@ -38,10 +40,18 @@ impl File {
         let start = if inp.start() > -SEC / 5 { inp.start().max(0) } else { inp.start() };
         let video = inp.streams().iter().find(|s| unsafe { (*(***s).codecpar).codec_type == AVMEDIA_TYPE_VIDEO && (***s).disposition & AV_DISPOSITION_ATTACHED_PIC as i32 == 0 }).map(|s| unsafe { (**s).index });
         let shared = (index.is_empty() && inp.format_name().contains("mp4") && index_complete(&inp)).then(|| Mutex::new(Shared { inp, owner: 0 }));
-        Ok(Arc::new(File { path: path.to_owned(), start, params, video, shared, index }))
+        Ok(Arc::new(File { path: path.to_owned(), start, params, video, shared, waiting: AtomicUsize::new(0), index }))
     }
     pub fn params(&self, stream: i32) -> Result<&Params> {
         self.params.get(stream as usize).and_then(|p| p.as_ref()).ok_or_else(|| anyhow!("В файле нет потока {stream}"))
+    }
+    /// Для проверок: занять файл на время, как это делает медленный диск при фоновом чтении.
+    #[doc(hidden)]
+    pub fn stall(&self, d: std::time::Duration) {
+        if let Some(m) = &self.shared {
+            let _g = m.lock().unwrap();
+            std::thread::sleep(d);
+        }
     }
     pub fn is_shared(&self) -> bool {
         self.shared.is_some()
@@ -87,6 +97,8 @@ pub struct Cursor {
     /// Сколько пакетов брать за раз. Передача указателя другому курсору на суточном MP4 стоит
     /// несколько миллисекунд, поэтому фоновому чтению подряд выгодны большие порции.
     pub batch: usize,
+    /// Фоновое чтение (волна, миниатюры): уступает файл воспроизведению.
+    pub background: bool,
 }
 
 impl Cursor {
@@ -111,7 +123,7 @@ impl Cursor {
             Some(i)
         };
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        Ok(Cursor { file: file.clone(), stream, tb, id, own, q: VecDeque::new(), last: None, seek_to: None, eof: false, limit: None, worst_skip: 0, batch: 48 })
+        Ok(Cursor { file: file.clone(), stream, tb, id, own, q: VecDeque::new(), last: None, seek_to: None, eof: false, limit: None, worst_skip: 0, batch: 48, background: false })
     }
 
     /// Повторное открытие без долгого анализа, если состав потоков виден сразу.
@@ -176,7 +188,16 @@ impl Cursor {
         let (inp, moved) = match (&self.own, &file.shared) {
             (Some(i), _) => (i.0, false),
             (None, Some(m)) => {
-                guard = m.lock().unwrap();
+                if self.background {
+                    while file.waiting.load(Ordering::SeqCst) > 0 {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                    guard = m.lock().unwrap();
+                } else {
+                    file.waiting.fetch_add(1, Ordering::SeqCst);
+                    guard = m.lock().unwrap();
+                    file.waiting.fetch_sub(1, Ordering::SeqCst);
+                }
                 let moved = guard.owner != self.id;
                 if moved {
                     guard.inp.only(self.stream);
@@ -211,6 +232,9 @@ impl Cursor {
             }
             let mut foreign = 0;
             while self.q.len() < self.batch {
+                if self.background && !self.q.is_empty() && file.waiting.load(Ordering::Relaxed) > 0 {
+                    break;
+                }
                 let p = Packet::new();
                 let r = av_read_frame(inp, p.0);
                 if r < 0 {

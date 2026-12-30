@@ -1,11 +1,11 @@
 //! Сведение: читает клипы звуковых дорожек, пропускает через эффекты, громкость и общий ограничитель.
 //! Один и тот же код звучит при просмотре и пишется в экспорт, поэтому результат совпадает.
-use crate::audio::{AudioReader, sample_of};
+use crate::audio::{Ahead, AudioReader, sample_of};
 use crate::dsp::*;
 use crate::model::*;
 use crate::time::{RATE, SMP, T};
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 /// Полная задержка обработки. Она вычитается, наружу звук выходит без сдвига.
 const LAT: usize = CHAIN_DELAY + LOOK - 1;
@@ -16,12 +16,34 @@ type Key = (u32, u32, i32);
 fn key(c: &Clip) -> Key {
     (c.id, c.media, c.stream)
 }
-type Slot = Arc<Mutex<Option<AudioReader>>>;
+/// Просмотр читает с запасом в отдельном потоке, экспорт - напрямую: ему ждать диск не вредно.
+enum Reader {
+    Direct(AudioReader),
+    Ahead(Ahead),
+    /// Файла нет или он не читается.
+    Silent,
+}
+impl Reader {
+    fn new(pool: &Pool, c: &Clip, at: i64, realtime: bool) -> Self {
+        match pool.get(&c.media) {
+            Some(m) if realtime => Reader::Ahead(Ahead::new(m.clone(), c.stream, source_sample(c, at))),
+            Some(m) => AudioReader::new(m, c.stream).map_or(Reader::Silent, Reader::Direct),
+            None => Reader::Silent,
+        }
+    }
+    fn read(&mut self, at: i64, out: &mut [f32]) {
+        match self {
+            Reader::Direct(r) => r.read(at, out),
+            Reader::Ahead(r) => r.read(at, out),
+            Reader::Silent => out.fill(0.0),
+        }
+    }
+}
 
 pub struct Mixer {
     scene: Scene,
     /// Ключ - клип вместе с файлом и потоком: после отмены номер клипа может достаться другому файлу.
-    readers: HashMap<Key, Slot>,
+    readers: HashMap<Key, Reader>,
     chains: Vec<Chain>,
     gains: Vec<[f32; 2]>,
     master: f32,
@@ -72,7 +94,7 @@ impl Mixer {
         }
         if !Arc::ptr_eq(&s.pool, &self.scene.pool) {
             // Пропавший файл мог найтись: неудачные попытки открыть его забываем.
-            self.readers.retain(|_, r| r.try_lock().is_ok_and(|r| r.is_some()));
+            self.readers.retain(|_, r| !matches!(r, Reader::Silent));
         }
         self.scene = s;
         self.fit();
@@ -158,9 +180,8 @@ impl Mixer {
             if x >= y {
                 continue;
             }
-            let slot = self.slot(c);
-            let mut g = slot.lock().unwrap();
-            let Some(r) = g.as_mut() else { continue };
+            let (pool, live) = (&self.scene.pool, self.realtime);
+            let r = self.readers.entry(key(c)).or_insert_with(|| Reader::new(pool, c, x, live));
             let part = &mut buf[(x - a) as usize * 2..(y - a) as usize * 2];
             r.read(source_sample(c, x), part);
             let gain = db_gain(c.gain);
@@ -181,33 +202,13 @@ impl Mixer {
         }
     }
 
-    fn slot(&mut self, c: &Clip) -> Slot {
-        let pool = &self.scene.pool;
-        self.readers.entry(key(c)).or_insert_with(|| Arc::new(Mutex::new(pool.get(&c.media).and_then(|m| AudioReader::new(m, c.stream).ok())))).clone()
-    }
-
     fn prefetch(&mut self, tl: &Timeline) {
         let (a, b) = ((self.feed - RATE * 3) * SMP, (self.feed + RATE * 2) * SMP);
         let near: Vec<Clip> = tl.tracks.iter().flat_map(|t| &t.clips).filter(|c| c.end() > a && c.start < b).cloned().collect();
         self.readers.retain(|id, _| near.iter().any(|c| key(c) == *id));
         for c in near.into_iter().filter(|c| c.start > self.feed * SMP) {
-            if self.readers.contains_key(&key(&c)) {
-                continue;
-            }
-            let Some(m) = self.scene.pool.get(&c.media).cloned() else { continue };
-            let slot: Slot = Arc::default();
-            self.readers.insert(key(&c), slot.clone());
-            // Замок берём до возврата: иначе сведение может успеть увидеть пустую ячейку.
-            let (tx, rx) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
-                let mut g = slot.lock().unwrap();
-                let _ = tx.send(());
-                if let Ok(mut r) = AudioReader::new(&m, c.stream) {
-                    r.read(source_sample(&c, sample_of(c.start)), &mut []);
-                    *g = Some(r);
-                }
-            });
-            let _ = rx.recv();
+            let pool = &self.scene.pool;
+            self.readers.entry(key(&c)).or_insert_with(|| Reader::new(pool, &c, sample_of(c.start), true));
         }
     }
 }

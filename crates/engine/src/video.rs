@@ -75,6 +75,7 @@ impl VideoReader {
     }
     /// Только ключевой кадр не позже `t`, без распаковки соседних: для миниатюр.
     pub fn keyframe(&mut self, t: T) -> Option<Frame> {
+        self.cur.background = true;
         self.seek(t);
         for _ in 0..2000 {
             let p = self.cur.next()?;

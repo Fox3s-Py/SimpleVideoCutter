@@ -108,7 +108,7 @@ impl Robot {
             "state" => {
                 let v: Vec<_> = app.tl.video.iter().map(|c| format!("{:.3}+{:.3}@{:.3}", to_secs(c.start), to_secs(c.dur), to_secs(c.src))).collect();
                 let s: Vec<_> = app.tl.tracks.iter().map(|t| format!("{} кл. {:.1} дБ{}{}", t.clips.len(), t.gain, if t.mute { " M" } else { "" }, if t.fx.denoise { " шум" } else { "" })).collect();
-                let line = format!("{}: t={:.3} скорость={} выделено={} показано={} видео=[{}] звук={s:?} длина={:.3}\n", l, to_secs(app.player.time()), app.player.speed(), app.sel.len(), std::mem::take(&mut app.frames_seen).len(), v.join(", "), to_secs(app.tl.dur()));
+                let line = format!("{}: провал звука {:.0} мс, t={:.3} скорость={} выделено={} показано={} видео=[{}] звук={s:?} длина={:.3}\n", l, app.player.missed() * 1e3, to_secs(app.player.time()), app.player.speed(), app.sel.len(), std::mem::take(&mut app.frames_seen).len(), v.join(", "), to_secs(app.tl.dur()));
                 use std::io::Write;
                 if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(std::env::var("VC_LOG").unwrap_or("robot.log".into())) {
                     let _ = f.write_all(line.as_bytes());

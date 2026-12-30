@@ -30,6 +30,8 @@ struct Ring {
     latency: f64,
     /// К какому запуску относится содержимое.
     generation: u64,
+    /// Сколько отсчётов не хватило звуковой карте после начала звука: каждый такой провал - щелчок.
+    missed: u64,
 }
 struct Shared {
     ctl: Mutex<Ctl>,
@@ -37,6 +39,8 @@ struct Shared {
     /// Меняется при каждом переходе, запуске и остановке: по нему потоки бросают устаревшую работу.
     generation: AtomicU64,
     scene_rev: AtomicU64,
+    /// Для какого запуска первые кадры уже готовы: звук ждёт их, чтобы начать вместе.
+    ready: AtomicU64,
     queue: Mutex<VecDeque<(u64, T, Option<Frame>)>>,
     ring: Mutex<Ring>,
     peaks: Mutex<Vec<[f32; 2]>>,
@@ -60,7 +64,19 @@ pub struct Player {
     exact: bool,
 }
 
-const QUEUE: usize = 20;
+/// Запас готовых кадров: около 0,7 с для Full HD, меньше для 4K, чтобы не занимать лишнюю память.
+fn queue_len(tl: &crate::model::Timeline) -> usize {
+    if tl.w as i64 * tl.h as i64 > 2560 * 1440 { 20 } else { 40 }
+}
+
+/// Сколько секунд звука уже прозвучало. По этим же часам идёт картинка.
+fn heard(r: &Ring, rate: u32) -> f64 {
+    if r.played == 0 {
+        return 0.0;
+    }
+    // Между обращениями карты время течёт плавно, но не дальше одного её буфера.
+    (r.played as f64 / rate as f64 - r.latency + r.at.elapsed().as_secs_f64().min(0.03)).max(0.0)
+}
 
 impl Player {
     pub fn new(scene: Scene, wake: impl Fn() + Send + Sync + 'static) -> Self {
@@ -69,8 +85,9 @@ impl Player {
             cv: Condvar::new(),
             generation: AtomicU64::new(1),
             scene_rev: AtomicU64::new(1),
+            ready: AtomicU64::new(0),
             queue: Mutex::default(),
-            ring: Mutex::new(Ring { q: VecDeque::new(), played: 0, at: Instant::now(), latency: 0.0, generation: 0 }),
+            ring: Mutex::new(Ring { q: VecDeque::new(), played: 0, at: Instant::now(), latency: 0.0, generation: 0, missed: 0 }),
             peaks: Mutex::default(),
             quit: AtomicBool::new(false),
             rate: AtomicU32::new(0),
@@ -92,6 +109,7 @@ impl Player {
     }
 
     fn set(&mut self, mode: Mode) {
+        crate::wave::PLAYING.store(matches!(mode, Mode::Play(..)), Relaxed);
         let was_playing = matches!(self.mode, Mode::Play(..));
         self.mode = mode;
         self.exact = false;
@@ -194,14 +212,7 @@ impl Player {
             Mode::Still(t) => t,
             Mode::Play(from, s) => {
                 let secs = if s > 0 && self.rate > 0 {
-                    let r = self.sh.ring.lock().unwrap();
-                    if r.played == 0 {
-                        0.0
-                    } else {
-                        // Между обращениями карты время течёт плавно, но не дальше одного её буфера.
-                        let base = r.played as f64 / self.rate as f64 - r.latency;
-                        (base + r.at.elapsed().as_secs_f64().min(0.03)).max(0.0)
-                    }
+                    heard(&self.sh.ring.lock().unwrap(), self.rate)
                 } else {
                     self.started.elapsed().as_secs_f64()
                 };
@@ -242,6 +253,14 @@ impl Player {
     /// Пики дорожек и общего выхода с прошлого вызова.
     pub fn peaks(&self) -> Vec<[f32; 2]> {
         std::mem::take(&mut *self.sh.peaks.lock().unwrap())
+    }
+    /// Длительность провалов звука с начала работы, в секундах.
+    pub fn missed(&self) -> f64 {
+        self.sh.ring.lock().unwrap().missed as f64 / self.rate.max(1) as f64
+    }
+    /// Время кадра, который сейчас на экране.
+    pub fn shown_at(&self) -> T {
+        self.shown.0
     }
     pub fn clear_cache(&self) {
         self.cache.clear()
@@ -296,6 +315,7 @@ fn video_thread(sh: Arc<Shared>, cache: Arc<FrameCache>) {
                 let mut t = from.div_euclid(grid) * grid;
                 let end = fr.scene.tl.dur();
                 let begun = Instant::now();
+                let (room, mut made) = (queue_len(&fr.scene.tl), 0);
                 while !stale() && t >= 0 && t < end {
                     let (f, exact) = fr.at(t, &stale);
                     if !exact {
@@ -309,8 +329,13 @@ fn video_thread(sh: Arc<Shared>, cache: Arc<FrameCache>) {
                         q.push_back((g, t, f));
                         drop(q);
                         (sh.wake)();
+                        made += 1;
+                        if made == 6 {
+                            sh.ready.store(g, SeqCst);
+                            sh.cv.notify_all();
+                        }
                         q = sh.queue.lock().unwrap();
-                        while q.len() >= QUEUE && !stale() {
+                        while q.len() >= room && !stale() {
                             drop(q);
                             let c = sh.ctl.lock().unwrap();
                             drop(sh.cv.wait_timeout(c, Duration::from_millis(8)).unwrap());
@@ -322,12 +347,25 @@ fn video_thread(sh: Arc<Shared>, cache: Arc<FrameCache>) {
                     }
                     t += step;
                     // Не успеваем (тяжёлый файл на 4x): пропускаем кадры, а не отстаём.
-                    let real = from + (begun.elapsed().as_secs_f64() * speed as f64 * SEC as f64) as T;
+                    // Сверяемся с теми же часами, что и показ. По обычным часам нельзя: после заминки звука они
+                    // убегают вперёд, кадры готовятся слишком далёкие, и картинка замирает до самой паузы.
+                    let rate = sh.rate.load(SeqCst);
+                    let gone = if speed > 0 && rate > 0 {
+                        let r = sh.ring.lock().unwrap();
+                        if r.generation != g {
+                            break;
+                        }
+                        heard(&r, rate)
+                    } else {
+                        begun.elapsed().as_secs_f64()
+                    };
+                    let real = from + (gone * speed as f64 * SEC as f64) as T;
                     let behind = (real - t) / step;
                     if behind > 12 {
                         t += step * behind;
                     }
                 }
+                sh.ready.store(g, SeqCst);
                 done = g;
             }
         }
@@ -344,6 +382,8 @@ fn audio_thread(sh: Arc<Shared>) {
     let mut speed = 0;
     let mut rate = RATE as u32;
     let mut res = Resampler::new(rate);
+    let mut held: Vec<[f32; 2]> = vec![];
+    let mut since = Instant::now();
     loop {
         if sh.quit.load(SeqCst) {
             return;
@@ -359,6 +399,8 @@ fn audio_thread(sh: Arc<Shared>) {
             if g != known {
                 known = g;
                 speed = 0;
+                held.clear();
+                since = Instant::now();
                 if let Mode::Play(t, s) = c.mode {
                     rate = sh.rate.load(SeqCst);
                     if s > 0 && rate > 0 {
@@ -368,7 +410,15 @@ fn audio_thread(sh: Arc<Shared>) {
                     }
                 }
             }
-            if speed == 0 || sh.ring.lock().unwrap().q.len() >= rate as usize / 12 {
+            // Начинаем вместе с картинкой, но если она не поспевает, больше секунды не ждём.
+            let go = sh.ready.load(SeqCst) == known || since.elapsed().as_secs_f32() > 1.0;
+            if go && !held.is_empty() {
+                let mut r = sh.ring.lock().unwrap();
+                if r.generation == known {
+                    r.q.extend(held.drain(..));
+                }
+            }
+            if speed == 0 || sh.ring.lock().unwrap().q.len() + held.len() >= rate as usize / 10 {
                 drop(sh.cv.wait_timeout(c, Duration::from_millis(if speed == 0 { 50 } else { 5 })).unwrap());
                 continue;
             }
@@ -392,44 +442,51 @@ fn audio_thread(sh: Arc<Shared>) {
                 p.iter_mut().zip(new).for_each(|(a, b)| *a = [a[0].max(b[0]), a[1].max(b[1])]);
             }
         }
-        let mut r = sh.ring.lock().unwrap();
-        if r.generation == known {
-            r.q.extend(out.chunks_exact(2).map(|s| [s[0], s[1]]));
-        }
+        // Складываем в запас, а карте отдаём в начале следующего круга.
+        held.extend(out.chunks_exact(2).map(|s| [s[0], s[1]]));
     }
 }
 
 /// Пересчёт 48 кГц в частоту звуковой карты.
 struct Resampler {
-    ratio: f64,
-    pos: f64,
-    hist: Vec<f32>,
+    /// Пусто, если карта и так работает на 48 кГц.
+    swr: *mut ff_sys::SwrContext,
 }
 impl Resampler {
     fn new(rate: u32) -> Self {
-        Resampler { ratio: RATE as f64 / rate as f64, pos: 0.0, hist: vec![0.0; 6] }
+        let mut swr = std::ptr::null_mut();
+        if rate as i64 != RATE {
+            unsafe {
+                let mut st: ff_sys::AVChannelLayout = std::mem::zeroed();
+                ff_sys::av_channel_layout_default(&mut st, 2);
+                let f = ff_sys::AV_SAMPLE_FMT_FLT;
+                ff_sys::swr_alloc_set_opts2(&mut swr, &st, f, rate as i32, &st, f, RATE as i32, 0, std::ptr::null_mut());
+                if ff_sys::swr_init(swr) < 0 {
+                    ff_sys::swr_free(&mut swr);
+                }
+            }
+        }
+        Resampler { swr }
     }
     fn run(&mut self, x: &[f32]) -> Vec<f32> {
-        if self.ratio == 1.0 {
+        if self.swr.is_null() {
             return x.to_vec();
         }
-        // Кубическая интерполяция: для просмотра этого достаточно, экспорт её не использует.
-        self.hist.extend_from_slice(x);
-        let n = self.hist.len() / 2;
-        let mut out = vec![];
-        while (self.pos as usize) + 3 < n {
-            let (i, f) = (self.pos as usize, self.pos.fract() as f32);
-            for c in 0..2 {
-                let p = |k: usize| self.hist[(i + k) * 2 + c];
-                let (a, b, d, e) = (p(0), p(1), p(2), p(3));
-                out.push(b + 0.5 * f * (d - a + f * (2.0 * a - 5.0 * b + 4.0 * d - e + f * (3.0 * (b - d) + e - a))));
-            }
-            self.pos += self.ratio;
+        unsafe {
+            let n = x.len() as i32 / 2;
+            let max = ff_sys::swr_get_out_samples(self.swr, n).max(0);
+            let mut out = vec![0f32; max as usize * 2];
+            let mut op = out.as_mut_ptr() as *mut u8;
+            let ip = [x.as_ptr() as *const u8];
+            let got = ff_sys::swr_convert(self.swr, &mut op, max, ip.as_ptr() as *mut *const u8, n).max(0);
+            out.truncate(got as usize * 2);
+            out
         }
-        let used = self.pos as usize;
-        self.hist.drain(..used * 2);
-        self.pos -= used as f64;
-        out
+    }
+}
+impl Drop for Resampler {
+    fn drop(&mut self) {
+        unsafe { ff_sys::swr_free(&mut self.swr) }
     }
 }
 
@@ -443,10 +500,11 @@ fn open_output(sh: &Arc<Shared>) -> Option<(cpal::Stream, u32)> {
             cfg.config(),
             move |out: &mut [f32], info: &cpal::OutputCallbackInfo| {
                 let mut r = sh.ring.lock().unwrap();
-                let mut n = 0;
+                let (mut n, mut lost) = (0, 0);
                 for o in out.chunks_exact_mut(ch) {
                     let s = r.q.pop_front();
                     n += s.is_some() as u64;
+                    lost += s.is_none() as u64;
                     let s = s.unwrap_or([0.0; 2]);
                     o.fill(0.0);
                     if ch == 1 {
@@ -454,6 +512,9 @@ fn open_output(sh: &Arc<Shared>) -> Option<(cpal::Stream, u32)> {
                     } else {
                         o[..2].copy_from_slice(&s);
                     }
+                }
+                if r.played > 0 {
+                    r.missed += lost;
                 }
                 if n > 0 {
                     let ts = info.timestamp();
@@ -478,4 +539,80 @@ fn open_output(sh: &Arc<Shared>) -> Option<(cpal::Stream, u32)> {
 /// Сколько отсчётов сведения в тиках (для внешних расчётов).
 pub const fn samples(t: T) -> i64 {
     t / SMP
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// Файл занят чужим чтением, как на медленном диске во время загрузки волны. Звук не должен
+    /// провалиться, а картинка - отстать, ни во время помехи, ни после неё.
+    #[test]
+    fn busy_file_does_not_break_playback() {
+        use crate::{media::Media, model::*};
+        crate::ff::init();
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/testmedia");
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("busy.mp4");
+        let ok = std::process::Command::new(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../third_party/ffmpeg/bin/ffmpeg.exe"))
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=60", "-f", "lavfi", "-i", "sine=f=440:r=48000", "-t", "15", "-c:v", "libx264", "-c:a", "aac"])
+            .arg(&p).status().unwrap().success();
+        assert!(ok);
+        let m = Arc::new(Media::open(&p, 1).unwrap());
+        assert!(m.file.is_shared());
+        let mut tl = Timeline::default();
+        tl.add_media(&m, 0);
+        tl.master = MIN_DB;
+        let mut pl = Player::new(Scene { tl: Arc::new(tl), pool: Arc::new([(1, m.clone())].into()) }, || {});
+        if !pl.has_sound() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        let begun = Instant::now();
+        let f = m.file.clone();
+        let busy = std::thread::spawn(move || {
+            while begun.elapsed().as_secs_f32() < 4.0 {
+                f.stall(Duration::from_millis(300));
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        });
+        pl.play(1);
+        let mut late = 0f64;
+        while begun.elapsed().as_secs_f32() < 7.0 {
+            pl.frame();
+            if begun.elapsed().as_secs_f32() > 2.0 {
+                late = late.max(crate::time::to_secs(pl.time() - pl.shown_at()));
+            }
+            std::thread::sleep(Duration::from_millis(4));
+        }
+        busy.join().unwrap();
+        assert!(pl.missed() < 0.005, "звук провалился на {:.3} с", pl.missed());
+        assert!(late < 0.06, "картинка отстала на {late:.3} с");
+        assert!(crate::time::to_secs(pl.time()) > 4.5);
+    }
+    /// Пересчёт частоты не должен добавлять призвуков: меряем всё, что не исходный тон.
+    #[test]
+    fn resampler_is_clean() {
+        for rate in [44_100u32, 96_000, 192_000] {
+            for hz in [440.0f64, 3000.0, 9000.0, 15000.0] {
+                let mut r = Resampler::new(rate);
+                let mut out: Vec<f64> = vec![];
+                for b in 0..100 {
+                    let x: Vec<f32> = (0..480).flat_map(|i| [(0.5 * (std::f64::consts::TAU * hz * (b * 480 + i) as f64 / 48000.0).sin()) as f32; 2]).collect();
+                    out.extend(r.run(&x).iter().step_by(2).map(|v| *v as f64));
+                }
+                let v = &out[2000..out.len() - 2000];
+                // Вычитаем лучший синус нужной частоты, остаток - искажения.
+                let (mut a, mut b, n) = (0.0, 0.0, v.len() as f64);
+                let w = std::f64::consts::TAU * hz / rate as f64;
+                for (i, x) in v.iter().enumerate() {
+                    a += x * (w * i as f64).sin() * 2.0 / n;
+                    b += x * (w * i as f64).cos() * 2.0 / n;
+                }
+                let rest = (v.iter().enumerate().map(|(i, x)| (x - a * (w * i as f64).sin() - b * (w * i as f64).cos()).powi(2)).sum::<f64>() / n).sqrt();
+                let db = 20.0 * (rest / (0.5 / 2f64.sqrt())).log10();
+                eprintln!("{rate} Гц, тон {hz}: искажения {db:.0} дБ");
+                assert!(db < -60.0, "{rate} Гц, тон {hz}: искажения {db:.0} дБ");
+            }
+        }
+    }
 }

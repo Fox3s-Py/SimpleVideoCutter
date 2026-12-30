@@ -5,7 +5,9 @@ use crate::media::Media;
 use crate::time::{RATE, SMP, T};
 use anyhow::{Result, bail};
 use ff_sys::*;
+use std::collections::VecDeque;
 use std::ptr::{null, null_mut};
+use std::sync::{Arc, Condvar, Mutex};
 
 pub struct AudioReader {
     cur: Cursor,
@@ -45,6 +47,7 @@ impl AudioReader {
     /// Для фонового чтения подряд: реже отбирать файл у воспроизведения.
     pub fn bulk(mut self) -> Self {
         self.cur.batch = 600;
+        self.cur.background = true;
         self
     }
     pub fn worst_skip(&self) -> usize {
@@ -197,6 +200,90 @@ impl AudioReader {
 impl Drop for AudioReader {
     fn drop(&mut self) {
         self.free_swr()
+    }
+}
+
+/// То же чтение, но с запасом в две секунды, который пополняет отдельный поток. Задержка диска не
+/// долетает до звуковой карты. Эффекты и громкость накладываются позже, поэтому ползунки отзываются сразу.
+pub struct Ahead(Arc<(Mutex<Store>, Condvar)>);
+struct Store {
+    /// Номер первого отсчёта в `buf`.
+    pos: i64,
+    buf: VecDeque<f32>,
+    /// Растёт при переходе: по нему поток узнаёт, что начатое чтение уже не нужно.
+    jump: u64,
+    dead: bool,
+    quit: bool,
+}
+const STORE: usize = 2 * RATE as usize * 2;
+
+impl Ahead {
+    pub fn new(m: Arc<Media>, stream: i32, at: i64) -> Self {
+        let s = Arc::new((Mutex::new(Store { pos: at, buf: VecDeque::new(), jump: 0, dead: false, quit: false }), Condvar::new()));
+        let a = s.clone();
+        std::thread::Builder::new().name("audio-read".into()).spawn(move || Self::work(a, m, stream)).unwrap();
+        Ahead(s)
+    }
+    fn work(s: Arc<(Mutex<Store>, Condvar)>, m: Arc<Media>, stream: i32) {
+        let mut r = match AudioReader::new(&m, stream) {
+            Ok(r) => r,
+            Err(_) => {
+                s.0.lock().unwrap().dead = true;
+                s.1.notify_all();
+                return;
+            }
+        };
+        let mut tmp = vec![0f32; RATE as usize / 20 * 2];
+        loop {
+            let (at, jump) = {
+                let mut g = s.0.lock().unwrap();
+                while g.buf.len() >= STORE && !g.quit {
+                    g = s.1.wait(g).unwrap();
+                }
+                if g.quit {
+                    return;
+                }
+                (g.pos + g.buf.len() as i64 / 2, g.jump)
+            };
+            r.read(at, &mut tmp);
+            let mut g = s.0.lock().unwrap();
+            if g.jump == jump {
+                g.buf.extend(&tmp);
+                s.1.notify_all();
+            }
+        }
+    }
+    pub fn read(&mut self, at: i64, out: &mut [f32]) {
+        let mut g = self.0.0.lock().unwrap();
+        // Небольшой пропуск вперёд берём из запаса, остальное - переход.
+        let skip = (at - g.pos) * 2;
+        if skip < 0 || skip as usize > g.buf.len() {
+            g.pos = at;
+            g.buf.clear();
+            g.jump += 1;
+        } else {
+            g.buf.drain(..skip as usize);
+            g.pos = at;
+        }
+        self.0.1.notify_all();
+        while g.buf.len() < out.len() && !g.dead {
+            g = self.0.1.wait(g).unwrap();
+        }
+        if g.dead {
+            return out.fill(0.0);
+        }
+        let n = out.len();
+        for (o, s) in out.iter_mut().zip(g.buf.drain(..n)) {
+            *o = s;
+        }
+        g.pos += n as i64 / 2;
+        self.0.1.notify_all();
+    }
+}
+impl Drop for Ahead {
+    fn drop(&mut self) {
+        self.0.0.lock().unwrap().quit = true;
+        self.0.1.notify_all();
     }
 }
 
