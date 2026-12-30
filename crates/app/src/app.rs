@@ -712,9 +712,12 @@ impl App {
         }
         // Незаконченная работа важнее всего остального.
         let auto = autosave_path().filter(|p| p.exists());
-        let row = Rect::from_center_size(c + vec2(0.0, 72.0), vec2(box_.width() - 40.0, 34.0));
+        // Ширину ряда узнаём из прошлой отрисовки, чтобы поставить его ровно по центру.
+        let key = Id::unique("welcome_row");
+        let w: f32 = ui.data(|d| d.get_temp(key)).unwrap_or(0.0);
+        let row = Rect::from_min_size(c + vec2(-w / 2.0, 55.0), vec2(box_.width(), 34.0));
         let mut open = None;
-        ui.scope_builder(UiBuilder::new().max_rect(row).layout(Layout::left_to_right(Align::Center).with_main_align(Align::Center)), |ui| {
+        let made = ui.scope_builder(UiBuilder::new().max_rect(row).layout(Layout::left_to_right(Align::Center)), |ui| {
             if let Some(p) = auto {
                 if text_button(ui, "", "Продолжить прошлый монтаж", false, true).clicked() {
                     open = Some((p, true));
@@ -727,6 +730,10 @@ impl App {
                 }
             }
         });
+        if made.response.rect.width() != w {
+            ui.data_mut(|d| d.insert_temp(key, made.response.rect.width()));
+            ui.ctx().request_repaint();
+        }
         if let Some((p, t)) = open {
             self.open_project(p, t);
         }
