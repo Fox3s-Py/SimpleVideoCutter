@@ -153,6 +153,29 @@ fn audio_is_sample_accurate() {
     }
 }
 
+/// В MKV и TS звук ищется через видео: точность при этом та же.
+#[test]
+fn audio_next_to_video() {
+    for name in ["av.mkv", "av.mp4"] {
+        let b = bars("60");
+        let args = vec!["-f", "lavfi", "-i", &b, "-f", "lavfi", "-i", "aevalsrc='0.5*sin(2*PI*(100+40*t)*t)':s=48000:d=20", "-t", "20", "-c:v", "libx264", "-g", "250", "-c:a", "flac", "-strict", "-2"];
+        let p = make(name, &args);
+        let m = open(&p);
+        let mut a = AudioReader::new(&m, m.audio[0].stream).unwrap();
+        let mut r = Rng(9);
+        let mut out = vec![0f32; 2000];
+        for _ in 0..60 {
+            let at = r.below(19 * RATE);
+            a.read(at, &mut out);
+            for i in 0..1000 {
+                let t = (at + i) as f64 / 48000.0;
+                let w = 0.5 * (2.0 * std::f64::consts::PI * (100.0 + 40.0 * t) * t).sin();
+                assert!((out[i as usize * 2] as f64 - w).abs() < 0.01, "{name} отсчёт {}: {} вместо {w}", at + i, out[i as usize * 2]);
+            }
+        }
+    }
+}
+
 /// 44,1 кГц моно, как в записях созвонов: после пересчёта частоты сдвига быть не должно.
 #[test]
 fn resampled_audio_stays_in_place() {

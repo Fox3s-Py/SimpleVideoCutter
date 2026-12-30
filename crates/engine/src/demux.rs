@@ -19,6 +19,8 @@ pub struct File {
     pub path: PathBuf,
     pub start: T,
     params: Vec<Option<Params>>,
+    /// Поток видео: в MKV таблица переходов есть только у него.
+    video: Option<i32>,
     shared: Option<Mutex<Shared>>,
 }
 struct Shared {
@@ -30,8 +32,9 @@ impl File {
     pub fn new(path: &Path, inp: Input) -> Result<Arc<Self>> {
         let params = inp.streams().iter().map(|s| Params::of(*s).ok()).collect();
         let start = inp.start();
+        let video = inp.streams().iter().find(|s| unsafe { (*(***s).codecpar).codec_type == AVMEDIA_TYPE_VIDEO && (***s).disposition & AV_DISPOSITION_ATTACHED_PIC as i32 == 0 }).map(|s| unsafe { (**s).index });
         let shared = (inp.format_name().contains("mp4") && index_complete(&inp)).then(|| Mutex::new(Shared { inp, owner: 0 }));
-        Ok(Arc::new(File { path: path.to_owned(), start, params, shared }))
+        Ok(Arc::new(File { path: path.to_owned(), start, params, video, shared }))
     }
     pub fn params(&self, stream: i32) -> Result<&Params> {
         self.params.get(stream as usize).and_then(|p| p.as_ref()).ok_or_else(|| anyhow!("В файле нет потока {stream}"))
@@ -156,7 +159,12 @@ impl Cursor {
         unsafe {
             let mut skip = None;
             if let Some(ts) = self.seek_to.take() {
-                if av_seek_frame(inp, self.stream, ts, AVSEEK_FLAG_BACKWARD as i32) < 0 {
+                // Без общей таблицы звук ищем по видео, иначе демультиплексор читает файл подряд.
+                let by_video = file.video.filter(|v| self.own.is_some() && *v != self.stream).is_some_and(|v| {
+                    let vts = av_rescale_q(ts, self.tb, (**(*inp).streams.offset(v as isize)).time_base);
+                    av_seek_frame(inp, v, vts, AVSEEK_FLAG_BACKWARD as i32) >= 0
+                });
+                if !by_video && av_seek_frame(inp, self.stream, ts, AVSEEK_FLAG_BACKWARD as i32) < 0 {
                     // Раньше первого пакета: у AAC и видео с B-кадрами он стоит до нуля, и терять его нельзя.
                     let s = *(*inp).streams.offset(self.stream as isize);
                     let first = avformat_index_get_entry(s, 0);
