@@ -1,4 +1,9 @@
-# Сборка идёт без Visual Studio. dlltool нужен пакетам Windows, путь обязан быть полным:
-# при переносе проекта поправь его.
+# Сборка идёт без Visual Studio. dlltool нужен пакетам Windows, а его библиотеки импорта понимает
+# только компоновщик lld: со стандартным ld из набора Rust программа падает при запуске.
+# Пути обязаны быть полными: при переносе проекта поправь их.
 [target.x86_64-pc-windows-gnu]
-rustflags = ["-Cdlltool=C:/dev/VideoCutter/third_party/llvm-mingw/bin/x86_64-w64-mingw32-dlltool.exe"]
+linker = "C:/dev/VideoCutter/third_party/llvm-mingw/bin/x86_64-w64-mingw32-clang.exe"
+rustflags = [
+    "-Cdlltool=C:/dev/VideoCutter/third_party/llvm-mingw/bin/x86_64-w64-mingw32-dlltool.exe",
+    "-Clink-self-contained=yes",
+]

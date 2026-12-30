@@ -2,6 +2,7 @@
 use crate::demux::Cursor;
 use crate::ff::*;
 use crate::media::Media;
+use crate::thumbs::Thumb;
 use crate::time::{SEC, T, secs};
 use anyhow::{Result, anyhow};
 use ff_sys::*;
@@ -14,6 +15,27 @@ pub struct Frame {
     pub pts: T,
     pub end: T,
     pub av: Arc<AvFrame>,
+}
+
+impl Frame {
+    /// Уменьшенная копия в RGBA.
+    pub fn thumb(&self, h: i32) -> Result<Thumb> {
+        let s = unsafe { &*self.av.0 };
+        let w = ((s.width as i64 * h as i64 / s.height.max(1) as i64) as i32).clamp(2, 400);
+        let mut rgba = vec![0u8; (w * h * 4) as usize];
+        unsafe {
+            let c = sws_getContext(s.width, s.height, s.format as AVPixelFormat, w, h, AV_PIX_FMT_RGBA, SWS_AREA as i32, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null());
+            if c.is_null() {
+                return Err(anyhow!("миниатюра"));
+            }
+            sws_setColorspaceDetails(c, sws_getCoefficients(matrix(s.colorspace as _, s.height)), is_full(&self.av) as i32, sws_getCoefficients(1), 1, 0, 1 << 16, 1 << 16);
+            let sp = [s.data[0] as *const u8, s.data[1] as *const u8, s.data[2] as *const u8, std::ptr::null()];
+            let dp = [rgba.as_mut_ptr()];
+            sws_scale(c, sp.as_ptr(), s.linesize.as_ptr(), 0, s.height, [dp[0], std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()].as_ptr(), [w * 4, 0, 0, 0].as_ptr());
+            sws_freeContext(c);
+        }
+        Ok(Thumb { w: w as usize, h: h as usize, rgba })
+    }
 }
 
 /// Метки в MKV округлены до миллисекунды, поэтому «ровно этот кадр» ищем с допуском.
@@ -49,9 +71,24 @@ impl VideoReader {
             scaler: Scaler::default(),
         })
     }
-    /// Разбирать только ключевые кадры: для миниатюр.
-    pub fn keyframes_only(&mut self) {
-        unsafe { (*self.dec.0).skip_frame = AVDISCARD_NONKEY }
+    /// Только ключевой кадр не позже `t`, без распаковки соседних: для миниатюр.
+    pub fn keyframe(&mut self, t: T) -> Option<Frame> {
+        self.seek(t);
+        for _ in 0..2000 {
+            let p = self.cur.next()?;
+            unsafe {
+                if (*p.0).flags & AV_PKT_FLAG_KEY as i32 == 0 {
+                    continue;
+                }
+                avcodec_send_packet(self.dec.0, p.0);
+                avcodec_send_packet(self.dec.0, std::ptr::null());
+                let f = AvFrame::new();
+                let ok = avcodec_receive_frame(self.dec.0, f.0) >= 0;
+                self.dec.flush();
+                return if ok { self.finish(t, t, f).ok() } else { None };
+            }
+        }
+        None
     }
     pub fn seek(&mut self, t: T) {
         self.cur.seek(t);
