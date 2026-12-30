@@ -9,3 +9,4 @@
 !crates/engine/tests/voice.wav
 *.mp3
 *.env
+!crates/engine/tests/late_audio_6s.mkv

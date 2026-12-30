@@ -227,8 +227,9 @@ impl Cursor {
                     let ts = if k.dts != NOPTS { k.dts } else { k.pts };
                     if let (Some(lim), true) = (self.limit, ts != NOPTS) {
                         let tb = (**(*inp).streams.offset(k.stream_index as isize)).time_base;
-                        // Запас: звук в файле может лежать чуть позже своего видео.
-                        if to_t(ts, tb) - file.start > lim + crate::time::SEC * 3 / 2 {
+                        // Звук в файле может лежать позже своего видео. Программы записи и ffmpeg допускают
+                        // разброс до 10 секунд, поэтому раньше сдаваться нельзя: звук пропал бы.
+                        if to_t(ts, tb) - file.start > lim + crate::time::SEC * 11 {
                             break;
                         }
                     }

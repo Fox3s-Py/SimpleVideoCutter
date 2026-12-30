@@ -246,16 +246,31 @@ impl Timeline {
             return;
         }
         // Режем все дорожки сразу, чтобы видео и звук остались связаны.
-        self.split(a, None);
-        self.split(b, None);
+        let mut links = HashMap::new();
+        self.split_with(a, None, &mut links);
+        self.split_with(b, None, &mut links);
         for l in self.lanes() {
             self.lane_mut(l).retain(|c| c.start < a || c.start >= b);
         }
         if ripple {
+            self.part_links(b, &mut links);
             self.clips_mut().filter(|c| c.start >= b).for_each(|c| c.start -= b - a);
             self.shift_marks(a, b);
         }
         self.tidy();
+    }
+    /// Группа, части которой лежат по обе стороны от `t`, распадается на две: дальше правая часть
+    /// сдвинется, а левая нет.
+    fn part_links(&mut self, t: T, links: &mut HashMap<(u32, T), u32>) {
+        let left: BTreeSet<u32> = self.clips().filter(|(_, c)| c.start < t).map(|(_, c)| c.link).collect();
+        let right: Vec<(u32, u32)> = self.clips().filter(|(_, c)| c.start >= t && left.contains(&c.link)).map(|(_, c)| (c.id, c.link)).collect();
+        for (id, old) in right {
+            let fresh = self.id();
+            let link = *links.entry((old, t)).or_insert(fresh);
+            if let Some(c) = self.clip_mut(id) {
+                c.link = link;
+            }
+        }
     }
     fn shift_marks(&mut self, a: T, b: T) {
         let f = |t: T| if t < a { t } else if t < b { a } else { t - (b - a) };
@@ -299,28 +314,51 @@ impl Timeline {
         }
         self.tidy();
     }
-    /// Сомкнуть пустоту `[a, b)`. Если на какой-то дорожке там что-то лежит (музыка подо всем роликом),
-    /// решаем так: дальше на ней есть звук, связанный с видео, - вырезаем кусок и из неё, иначе звук
-    /// уедет от картинки. Связанного нет - лежащее не режем, а то, что стоит после, двигаем вместе с
-    /// видео, если для этого хватает места.
+    /// Сомкнуть пустоту `[a, b)`: всё, что правее, сдвигается влево. На некоторых дорожках в этом месте
+    /// может что-то лежать, например музыка подо всем роликом. Для каждой такой дорожки решаем:
+    /// - дальше на ней звук, связанный со сдвигаемым видео, - вырезаем кусок и из неё;
+    /// - связи нет, а места хватает - лежащее не режем, остальное двигаем;
+    /// - места нет - дорожка стоит, и вместе с ней стоят все, кто с ней связан.
+    /// Главное правило: связанные клипы либо едут вместе, либо не едет никто.
     fn close(&mut self, a: T, b: T) {
-        let busy: Vec<Lane> = self.lanes().into_iter().filter(|l| self.lane(*l).iter().any(|c| c.start < b && c.end() > a)).collect();
-        let mut links = HashMap::new();
-        for l in self.lanes() {
-            if busy.contains(&l) {
-                let tied = self.lane(l).iter().filter(|c| c.start >= b).any(|c| self.clips().any(|(o, x)| o != l && x.link == c.link && !busy.contains(&o)));
-                if tied {
-                    self.clear_lane(l, a, b, &mut links);
-                } else {
-                    let stays = self.lane(l).iter().filter(|c| c.start < b).map(|c| c.end()).max().unwrap_or(0);
-                    if self.lane(l).iter().filter(|c| c.start >= b).any(|c| c.start - (b - a) < stays) {
-                        continue;
-                    }
-                }
+        let lanes = self.lanes();
+        // Всё, что звучит или видно правее пустоты, в том числе начавшееся раньше неё.
+        let links: Vec<BTreeSet<u32>> = lanes.iter().map(|l| self.lane(*l).iter().filter(|c| c.end() > b).map(|c| c.link).collect()).collect();
+        // Добавляет в набор дорожки, связанные с уже входящими, пока есть что добавлять.
+        let spread = |set: &mut Vec<bool>, allowed: &[bool]| loop {
+            let Some(i) = (0..set.len()).find(|&i| !set[i] && allowed[i] && (0..set.len()).any(|k| set[k] && !links[i].is_disjoint(&links[k]))) else { break };
+            set[i] = true;
+        };
+        let busy: Vec<bool> = lanes.iter().map(|l| self.lane(*l).iter().any(|c| c.start < b && c.end() > a)).collect();
+        let all = vec![true; lanes.len()];
+        let mut moves: Vec<bool> = busy.iter().map(|b| !b).collect();
+        spread(&mut moves, &all);
+        let cut: Vec<bool> = (0..lanes.len()).map(|i| moves[i] && busy[i]).collect();
+        let free: Vec<bool> = moves.iter().map(|m| !m).collect();
+        let mut stays: Vec<bool> = (0..lanes.len())
+            .map(|i| {
+                let v = self.lane(lanes[i]);
+                let end = v.iter().filter(|c| c.start < b).map(|c| c.end()).max().unwrap_or(0);
+                // Клип перекрывает правый край пустоты и связан с другой дорожкой: резать его не просили.
+                let held = v.iter().any(|c| c.start < b && c.end() > b && (0..lanes.len()).any(|k| k != i && links[k].contains(&c.link)));
+                free[i] && (held || v.iter().any(|c| c.start >= b && c.start - (b - a) < end))
+            })
+            .collect();
+        spread(&mut stays, &free);
+
+        let mut halves = HashMap::new();
+        for (i, l) in lanes.iter().enumerate() {
+            if cut[i] {
+                self.clear_lane(*l, a, b, &mut halves);
             }
-            self.lane_mut(l).iter_mut().filter(|c| c.start >= b).for_each(|c| c.start -= b - a);
         }
-        if !busy.contains(&Lane::V) {
+        self.part_links(b, &mut halves);
+        for (i, l) in lanes.iter().enumerate() {
+            if !stays[i] {
+                self.lane_mut(*l).iter_mut().filter(|c| c.start >= b).for_each(|c| c.start -= b - a);
+            }
+        }
+        if !busy[0] || cut[0] {
             self.shift_marks(a, b);
         }
     }
@@ -644,6 +682,21 @@ mod tests {
         assert_eq!(show(&t, Lane::A(0)), [(0, 0, 20), (20, 50, 50)]);
         t.check(&dur).unwrap();
     }
+    /// Раскладка из независимой проверки: видео уезжало от куска своего же звука на второй дорожке.
+    #[test]
+    fn linked_clips_move_together_or_not_at_all() {
+        let mut t = Timeline::default();
+        t.tracks.push(Track::default());
+        t.next_id = 5000;
+        for (l, link, at, d) in [(Lane::V, 1, 0, 100), (Lane::A(0), 1, 0, 100), (Lane::V, 2, 200, 100), (Lane::A(0), 2, 200, 100), (Lane::A(1), 2, 200, 100), (Lane::A(1), 3, 122, 12)] {
+            clip(&mut t, l, link, at, 0, d);
+        }
+        let x = clip(&mut t, Lane::A(2), 4, 72, 0, 88);
+        t.delete(&Ids::from([x]), true);
+        let at: Vec<T> = [Lane::V, Lane::A(0), Lane::A(1)].iter().map(|l| t.lane(*l).last().unwrap().start / F).collect();
+        assert!(at.iter().all(|x| *x == at[0]), "{at:?}");
+        t.check(&dur).unwrap();
+    }
     #[test]
     fn move_overwrites() {
         let mut t = rec();
@@ -695,7 +748,7 @@ mod tests {
     /// а связанные видео и звук - расходиться.
     #[test]
     fn random_edits_never_break_the_timeline() {
-        for seed in 1..400u64 {
+        for seed in 1..3000u64 {
             let mut x = seed.wrapping_mul(0x9E3779B97F4A7C15);
             let mut r = |n: i64| {
                 x ^= x << 13;
@@ -705,6 +758,14 @@ mod tests {
             };
             let mut t = rec();
             t.tracks.push(Track::default());
+            // Посторонние звуки и связанный с видео кусок на третьей дорожке: самый трудный случай для смыкания.
+            for k in 0..6 {
+                let (l, at, d) = (Lane::A(r(3) as usize), r(300), 5 + r(60));
+                if t.lane(l).iter().all(|c| c.end() <= at * F || c.start >= (at + d) * F) {
+                    let link = if k == 0 { 900 } else { 500 + k };
+                    clip(&mut t, l, link, at, if k == 0 { at } else { 0 }, d);
+                }
+            }
             for step in 0..40 {
                 let before = t.clone();
                 let all: Vec<u32> = t.clips().map(|(_, c)| c.id).collect();

@@ -145,15 +145,39 @@ fn short_audio_track_is_silence_not_a_scan() {
         let loud = b.iter().any(|x| x.abs() > 0.05);
         assert_eq!(loud, i < 51 && (i < 50 || loud), "{i}");
     }
-    // В файле 2400 кадров видео, после конца звука их 2100. Заглядывать можно не дальше пары секунд.
+    // В файле 2400 кадров видео, после конца звука их 2100. Заглядываем вперёд не дальше 11 секунд.
     eprintln!("чужих пакетов за раз: {}", a.worst_skip());
-    assert!(a.worst_skip() < 200);
+    assert!(a.worst_skip() < 750);
     // И звук, начавшийся позже, на своём месте.
     let p = make("late_audio.mkv", &["-f", "lavfi", "-i", &bars("60"), "-itsoffset", "8", "-f", "lavfi", "-i", "sine=f=440:r=48000", "-t", "20", "-c:v", "libx264", "-c:a", "flac"]);
     let m = media(&p, 1);
     let mut a = AudioReader::new(&m, m.audio[0].stream).unwrap();
     let first = (0..200i64).find(|i| { a.read(i * 4800, &mut b); b.iter().any(|x| x.abs() > 0.01) }).unwrap();
     assert_eq!(first, 80);
+}
+
+/// Звук записан в файле на 6 секунд позже своего видео, метки верные. В начале каждой секунды короткий
+/// сигнал: ни один не должен пропасть, откуда бы ни начали и какими бы порциями ни читали.
+#[test]
+fn late_interleaved_audio_is_not_lost() {
+    let m = media(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/late_audio_6s.mkv"), 1);
+    for (from, step) in [(0i64, 480usize), (0, 4800), (20, 480), (13, 1000)] {
+        let mut a = AudioReader::new(&m, m.audio[0].stream).unwrap();
+        let mut all = vec![];
+        while all.len() < 15 * 96_000 {
+            let mut b = vec![0f32; step * 2];
+            a.read(from * RATE + all.len() as i64 / 2, &mut b);
+            all.extend(b);
+        }
+        let heard: Vec<usize> = (0..15).filter(|s| all[s * 96_000..s * 96_000 + 19_200].iter().any(|x| x.abs() > 0.05)).collect();
+        assert_eq!(heard.len(), 15, "с {from} с, порции {step}: слышно {heard:?}");
+    }
+}
+#[test]
+fn jittery_timestamps_keep_the_average_rate() {
+    let v = format!("{},setpts='(floor(N/3)*50+mod(N,3)*10)/1000/TB'", bars("60"));
+    let p = make("jitter.mp4", &["-f", "lavfi", "-i", &v, "-t", "8", "-fps_mode", "passthrough", "-video_track_timescale", "90000", "-c:v", "libx264"]);
+    assert_eq!(media(&p, 1).video.as_ref().unwrap().fps, Fps::new(60, 1));
 }
 
 #[test]

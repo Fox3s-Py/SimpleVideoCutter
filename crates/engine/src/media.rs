@@ -84,7 +84,9 @@ impl Media {
         let (dur, index) = if dur > 0 { (dur, vec![]) } else { rebuild(&inp)? };
         let file = File::new(path, inp, index)?;
         if let Some(v) = &mut video {
-            v.fps = Fps::standard(real_rate(&file, v.stream).unwrap_or(0.0).max(v.avg));
+            // Рваные метки (10, 10, 30 мс) дают ложные 100 к/с: при высокой средней верим ей.
+            let real = real_rate(&file, v.stream).unwrap_or(0.0);
+            v.fps = Fps::standard(if v.avg >= 50.0 && real > v.avg * 1.35 { v.avg } else { real.max(v.avg) });
         }
         Ok(Media {
             id,

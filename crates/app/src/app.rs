@@ -599,7 +599,7 @@ impl App {
                 Job::Files(f) => self.open_files(f, None),
                 Job::Found { id, res } => match res {
                     Ok(m) => {
-                        let fits = self.tl.clips().filter(|(_, c)| c.media == id).all(|(_, c)| m.video.iter().map(|v| v.stream).chain(m.audio.iter().map(|a| a.stream)).any(|s| s == c.stream) && c.src + c.dur <= m.dur + SEC);
+                        let fits = self.tl.clips().filter(|(_, c)| c.media == id).all(|(_, c)| m.video.iter().map(|v| v.stream).chain(m.audio.iter().map(|a| a.stream)).any(|s| s == c.stream) && c.src + c.dur <= m.dur + SEC / 20);
                         if fits {
                             let mut p = (*self.pool).clone();
                             p.insert(id, Arc::new(m));
