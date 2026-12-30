@@ -55,3 +55,36 @@ pub fn reveal(p: &Path) {
     // Проводник разбирает строку сам, обычное экранирование аргументов он не понимает.
     let _ = std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{}\"", p.display())).spawn();
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn CreateWindowStationW(n: *const u16, f: u32, a: u32, s: *const u8) -> isize;
+        fn SetProcessWindowStation(h: isize) -> i32;
+        fn GetClipboardData(f: u32) -> isize;
+    }
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn DragQueryFileW(h: isize, i: u32, b: *mut u16, n: u32) -> u32;
+    }
+    /// Проверяем в отдельной оконной станции: у неё свой буфер обмена, настоящий не трогаем.
+    #[test]
+    fn file_lands_in_clipboard() {
+        unsafe {
+            let w = CreateWindowStationW(std::ptr::null(), 0, 0x37F, std::ptr::null());
+            assert!(w != 0 && SetProcessWindowStation(w) != 0);
+            let p = Path::new(r"C:\Видео\мой ролик 1.mp4");
+            assert!(copy_file(p));
+            assert!(OpenClipboard(0) != 0);
+            let h = GetClipboardData(15);
+            assert!(h != 0);
+            assert_eq!(DragQueryFileW(h, u32::MAX, std::ptr::null_mut(), 0), 1);
+            let mut b = [0u16; 300];
+            let n = DragQueryFileW(h, 0, b.as_mut_ptr(), 300) as usize;
+            assert_eq!(String::from_utf16_lossy(&b[..n]), p.to_str().unwrap());
+            CloseClipboard();
+        }
+    }
+}

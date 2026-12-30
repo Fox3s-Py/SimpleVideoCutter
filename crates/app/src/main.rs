@@ -15,7 +15,7 @@ fn main() -> eframe::Result {
     engine::ff::init();
     let args = std::env::args_os().skip(1).map(std::path::PathBuf::from).collect();
     let mut opt = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_title("VideoCutter").with_inner_size([1440.0, 860.0]).with_min_inner_size([1000.0, 620.0]).with_drag_and_drop(true).with_maximized(std::env::var_os("VC_SIZE").is_none()),
+        viewport: egui::ViewportBuilder::default().with_title("VideoCutter").with_inner_size([1440.0, 860.0]).with_min_inner_size([1000.0, 620.0]).with_drag_and_drop(true).with_icon(egui::IconData { rgba: include_bytes!("../assets/icon64.rgba").to_vec(), width: 64, height: 64 }).with_maximized(std::env::var_os("VC_SIZE").is_none()),
         renderer: eframe::Renderer::Glow,
         clipboard_shortcuts: false,
         ..Default::default()

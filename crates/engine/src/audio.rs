@@ -39,6 +39,11 @@ impl AudioReader {
             eof: false,
         })
     }
+    /// Для фонового чтения подряд: реже отбирать файл у воспроизведения.
+    pub fn bulk(mut self) -> Self {
+        self.cur.batch = 600;
+        self
+    }
     fn end(&self) -> i64 {
         self.pos + self.buf.len() as i64 / 2
     }

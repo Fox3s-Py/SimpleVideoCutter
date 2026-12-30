@@ -128,6 +128,11 @@ pub fn install(ctx: &Context) {
     });
 }
 
+/// Подложка окон поверх программы.
+pub fn sheet() -> Frame {
+    Frame::new().fill(PANEL).stroke(Stroke::new(1.0, LINE)).corner_radius(12).inner_margin(Margin::same(22)).shadow(Shadow { offset: [0, 12], blur: 40, spread: 0, color: Color32::from_black_alpha(140) })
+}
+
 /// Кнопка-значок. `on` подсвечивает включённое состояние.
 pub fn icon_button(ui: &mut Ui, glyph: &str, size: f32, on: bool, enabled: bool, tip: &str) -> Response {
     let side = size * 1.9;

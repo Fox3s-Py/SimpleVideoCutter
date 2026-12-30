@@ -448,10 +448,10 @@ impl App {
     }
 
     fn clip_menu(&mut self, ui: &mut Ui) {
-        ui.set_min_width(230.0);
+        ui.set_width(250.0);
         let Some((lane, clip, t)) = self.view.menu else { return };
         let fps = self.tl.fps;
-        let item = |ui: &mut Ui, on: bool, s: &str, k: &str| ui.add_enabled(on, Button::new(s).shortcut_text(k).min_size(vec2(230.0, 28.0))).clicked();
+        let item = |ui: &mut Ui, on: bool, s: &str, k: &str| ui.add_enabled(on, Button::new(s).shortcut_text(k).min_size(vec2(250.0, 28.0))).clicked();
         let Some(id) = clip else {
             let gap = self.tl.gap_at(lane, t).is_some();
             if item(ui, gap, "Сомкнуть пустоту", "") {
@@ -555,7 +555,7 @@ impl App {
                         let x = wr.left() + k as f32;
                         // Тихое приподнимаем, иначе речь выглядит прямой линией.
                         let (h, col) = match v {
-                            Some(v) => (((v * g).min(1.0).powf(0.62) * half).max(0.5), if v * g > 1.0 { RED } else { wave }),
+                            Some((v, exact)) => (((v * g).min(1.0).powf(0.62) * half).max(0.5), if v * g > 1.0 { RED } else if *exact { wave } else { mix(base, wave, 0.35) }),
                             None => (0.5, FAINT),
                         };
                         mesh.add_colored_rect(Rect::from_min_max(pos2(x, mid - h), pos2((x + 1.0).min(wr.right()), mid + h)), col);

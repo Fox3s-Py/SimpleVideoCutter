@@ -84,6 +84,8 @@ pub struct App {
     pub prefs: Prefs,
     title: String,
     #[cfg(feature = "robot")]
+    pub frames_seen: std::collections::BTreeSet<T>,
+    #[cfg(feature = "robot")]
     robot: Option<crate::robot::Robot>,
 }
 
@@ -136,6 +138,8 @@ impl App {
             goto: None,
             prefs,
             title: String::new(),
+            #[cfg(feature = "robot")]
+            frames_seen: Default::default(),
             #[cfg(feature = "robot")]
             robot: crate::robot::Robot::from_env(),
         };
@@ -738,6 +742,10 @@ impl App {
         let screen = Rect::from_center_size(stage.center(), vec2(self.tl.w as f32, self.tl.h as f32) * k);
         ui.painter().rect_filled(screen, 0.0, Color32::BLACK);
         let (f, _) = self.player.frame();
+        #[cfg(feature = "robot")]
+        if let Some(f) = &f {
+            self.frames_seen.insert(f.pts);
+        }
         let resp = ui.interact(screen, ui.scope_id().with("screen"), Sense::click_and_drag());
         // Колесо приближает картинку под курсором: удобно рассмотреть деталь на стоп-кадре.
         if let Some(p) = resp.hover_pos() {
@@ -877,7 +885,7 @@ impl App {
             self.help_window(ctx);
         }
         if let Some(what) = self.ask.clone() {
-            let m = Modal::new(Id::unique("ask")).show(ctx, |ui| {
+            let m = Modal::new(Id::unique("ask")).frame(crate::theme::sheet()).show(ctx, |ui| {
                 ui.set_width(380.0);
                 ui.label(RichText::new("Сохранить проект?").font(bold(18.0)));
                 ui.label(RichText::new("В нём есть несохранённые изменения.").color(MUTED));
@@ -923,7 +931,7 @@ impl App {
             ("Отрезок", &[("I, O", "Начало и конец отрезка"), ("X", "Снять отрезок"), ("M", "Поставить или убрать метку"), ("Shift + M", "К следующей метке")]),
             ("Линейка", &[("Колесо", "Масштаб под курсором"), ("Shift + колесо", "Прокрутка"), ("\\", "Показать всё"), ("S", "Прилипание"), ("Ctrl + Z", "Отменить"), ("Ctrl + E", "Экспорт")]),
         ];
-        let m = Modal::new(Id::unique("help")).show(ctx, |ui| {
+        let m = Modal::new(Id::unique("help")).frame(crate::theme::sheet()).show(ctx, |ui| {
             ui.set_width(760.0);
             ui.label(RichText::new("Горячие клавиши").font(bold(18.0)));
             ui.add_space(6.0);
@@ -1008,7 +1016,7 @@ impl eframe::App for App {
             .show(ui, |ui| self.timeline(ui));
         if !self.tl.is_empty() {
             let n = self.tl.tracks.len() as f32 + 1.0;
-            let w = (n * 92.0 + 24.0).clamp(300.0, 580.0);
+            let w = (n * 92.0 + 24.0).clamp(340.0, 600.0);
             Panel::right("mixer").exact_size(w).resizable(false).frame(Frame::new().fill(PANEL)).show(ui, |ui| self.mixer(ui));
         }
         CentralPanel::default().frame(Frame::new().fill(BG)).show(ui, |ui| self.preview(ui));

@@ -227,7 +227,7 @@ impl App {
             };
         }
         let mut close = false;
-        let m = Modal::new(Id::unique("export")).show(ctx, |ui| {
+        let m = Modal::new(Id::unique("export")).frame(crate::theme::sheet()).show(ctx, |ui| {
             ui.set_width(800.0);
             if d.run.is_some() {
                 self.export_progress(ui, &mut d);

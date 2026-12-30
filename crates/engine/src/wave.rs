@@ -68,8 +68,9 @@ impl Wave {
     pub fn progress(&self) -> f32 {
         self.i.done.load(Relaxed) as f32 / self.n as f32
     }
-    /// Пики для столбиков экрана: `at(k)` - начало k-го столбика во времени файла. `None` - ещё не посчитано.
-    pub fn sample(&self, n: usize, at: impl Fn(usize) -> T, out: &mut Vec<Option<f32>>) {
+    /// Пики для столбиков экрана: `at(k)` - начало k-го столбика во времени файла. `None` - ещё не
+    /// посчитано. Второе значение `false` - оценка по ближайшему готовому куску.
+    pub fn sample(&self, n: usize, at: impl Fn(usize) -> T, out: &mut Vec<Option<(f32, bool)>>) {
         out.clear();
         if n == 0 {
             return;
@@ -85,7 +86,11 @@ impl Wave {
                     best = best.max(x.range(a.max(t * PER) - t * PER, b.min((t + 1) * PER) - t * PER));
                 }
             }
-            out.push(some.then_some(best as f32 / 255.0));
+            let near = || {
+                let (c, far) = (a / PER, 140);
+                (1..far).find_map(|d| [c.checked_sub(d), Some(c + d)].into_iter().flatten().find_map(|t| tiles.get(t)?.as_ref())).map(|t| t.max)
+            };
+            out.push(if some { Some((best as f32 / 255.0, true)) } else { near().filter(|_| b - a > PER / 4).map(|v| (v as f32 / 255.0, false)) });
         }
         drop(tiles);
         let v = ((at(0) / TILE).max(0) as usize, ((at(n) / TILE).max(0) as usize + 1).min(self.n));
@@ -127,7 +132,7 @@ fn work(i: Arc<Inner>, m: Arc<Media>, stream: i32, n: usize, wake: impl Fn()) {
         wake();
         return;
     }
-    let Ok(mut r) = AudioReader::new(&m, stream) else { return };
+    let Ok(mut r) = AudioReader::new(&m, stream).map(|r| r.bulk()) else { return };
     let mut buf = vec![0f32; STEP * PER * 2];
     let mut last = 0;
     let mut told = std::time::Instant::now();
