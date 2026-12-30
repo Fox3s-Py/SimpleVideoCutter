@@ -2,6 +2,8 @@
 name = "ff-sys"
 description = "Низкоуровневые привязки к FFmpeg 8.1 (bindgen, из rusty_ffmpeg, MIT)"
 version.workspace = true
+license = "MIT"
+repository.workspace = true
 edition = "2021"
 links = "ffmpeg"
 
