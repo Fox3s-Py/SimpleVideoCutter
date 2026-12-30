@@ -130,6 +130,9 @@ impl App {
     fn tools(&mut self, ui: &mut Ui) {
         ui.spacing_mut().item_spacing.x = 4.0;
         let some = !self.tl.is_empty();
+        // В узком окне убираем то, без чего можно обойтись: у масштаба есть колесо, у прилипания - клавиша.
+        let width = ui.available_width();
+        let ranged = self.tl.range().is_some();
         if icon_button(ui, icon::POINTER, 15.0, !self.view.razor, true, "Выделение (V)").clicked() {
             self.view.razor = false;
         }
@@ -161,7 +164,7 @@ impl App {
             if icon_button(ui, icon::CLOSE, 12.0, false, true, "Снять отрезок (X)").clicked() {
                 self.clear_marks();
             }
-        } else if some {
+        } else if some && width > 1230.0 {
             ui.add_space(10.0);
             ui.label(RichText::new("I и O отмечают начало и конец нужного отрезка").size(13.0).color(FAINT));
         }
@@ -169,6 +172,9 @@ impl App {
             ui.spacing_mut().item_spacing.x = 6.0;
             if text_button(ui, "", "Показать всё", false, some).on_hover_text("Уместить всю линейку (\\)").clicked() {
                 self.view.fit = true;
+            }
+            if width < if ranged { 1210.0 } else { 900.0 } {
+                return;
             }
             let (r, resp) = ui.allocate_exact_size(vec2(130.0, 28.0), Sense::click_and_drag());
             let (lo, hi) = ((self.view.width / (to_secs(self.tl.dur()) * 1.02).max(0.05)).clamp(0.002, 3000.0).ln(), 4000f64.ln());

@@ -18,7 +18,20 @@ fn level_db(v: f32) -> f32 {
 
 impl App {
     pub fn mixer(&mut self, ui: &mut Ui) {
-        let all = ui.available_rect_before_wrap();
+        let view = ui.available_rect_before_wrap();
+        // В невысоком окне прокручивается весь микшер целиком, иначе до эффектов не добраться.
+        self.mixer_scrolls = view.height() < 470.0;
+        if self.mixer_scrolls {
+            ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                let r = Rect::from_min_size(ui.cursor().min, vec2(view.width() - 8.0, 690.0));
+                ui.allocate_rect(r, Sense::hover());
+                self.mixer_in(ui, r);
+            });
+        } else {
+            self.mixer_in(ui, view);
+        }
+    }
+    fn mixer_in(&mut self, ui: &mut Ui, all: Rect) {
         let n = self.tl.tracks.len();
         let strips_h = (all.height() * 0.5).clamp(230.0, 340.0);
         let title = Rect::from_min_size(all.min + vec2(16.0, 8.0), vec2(all.width() - 32.0, 24.0));
@@ -105,7 +118,8 @@ impl App {
         } else {
             ui.data_mut(|d| d.remove_temp::<f32>(id));
         }
-        if resp.hovered() {
+        // Когда колесо прокручивает сам микшер, громкость оно менять не должно.
+        if resp.hovered() && !self.mixer_scrolls {
             let d: f32 = ui.input(|i| i.events.iter().map(|e| if let Event::MouseWheel { delta, .. } = e { delta.y } else { 0.0 }).sum());
             if d != 0.0 {
                 new = (db + d.signum()).clamp(MIN_DB, MAX_DB);

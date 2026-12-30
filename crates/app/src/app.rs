@@ -83,6 +83,7 @@ pub struct App {
     goto: Option<String>,
     pub prefs: Prefs,
     title: String,
+    pub mixer_scrolls: bool,
     #[cfg(feature = "robot")]
     pub frames_seen: std::collections::BTreeSet<T>,
     #[cfg(feature = "robot")]
@@ -138,6 +139,7 @@ impl App {
             goto: None,
             prefs,
             title: String::new(),
+            mixer_scrolls: false,
             #[cfg(feature = "robot")]
             frames_seen: Default::default(),
             #[cfg(feature = "robot")]
@@ -938,10 +940,12 @@ impl App {
             ui.columns(2, |cols| {
                 for (i, (title, rows)) in K.iter().enumerate() {
                     let ui = &mut cols[i % 2];
+                    ui.spacing_mut().interact_size.y = 20.0;
                     ui.label(RichText::new(*title).font(bold(14.0)).color(ACCENT));
                     for (k, d) in *rows {
                         ui.horizontal(|ui| {
-                            ui.add_sized(vec2(112.0, 20.0), Label::new(RichText::new(*k).font(bold(13.0))).halign(Align::Min));
+                            let (r, _) = ui.allocate_exact_size(vec2(112.0, 18.0), Sense::hover());
+                            ui.painter().text(r.left_center(), Align2::LEFT_CENTER, *k, bold(13.0), TEXT);
                             ui.add(Label::new(RichText::new(*d).color(MUTED).size(13.0)).wrap());
                         });
                     }
@@ -1010,7 +1014,7 @@ impl eframe::App for App {
         Panel::top("top").exact_size(48.0).show_separator_line(false).frame(Frame::new().fill(BG).inner_margin(Margin::symmetric(12, 0))).show(ui, |ui| self.top_bar(ui));
         Panel::bottom("timeline")
             .resizable(true)
-            .default_size(330.0)
+            .default_size((ui.available_height() * 0.38).clamp(276.0, 340.0))
             .size_range(210.0..=ui.available_height() - 240.0)
             .frame(Frame::new().fill(PANEL))
             .show(ui, |ui| self.timeline(ui));

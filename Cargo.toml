@@ -19,3 +19,7 @@ lto = "thin"
 codegen-units = 4
 strip = true
 panic = "unwind"
+
+# Проверочная сборка с управлением по сценарию: cargo build --profile robot --features robot -p videocutter
+[profile.robot]
+inherits = "release"
