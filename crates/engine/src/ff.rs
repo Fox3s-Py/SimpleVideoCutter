@@ -85,6 +85,9 @@ impl AvFrame {
     pub fn fmt(&self) -> AVPixelFormat {
         unsafe { (*self.0).format as AVPixelFormat }
     }
+    pub fn colorspace(&self) -> i32 {
+        unsafe { (*self.0).colorspace as i32 }
+    }
     /// Плоскость целиком и её шаг. `None` для перевёрнутых кадров с отрицательным шагом.
     pub fn plane(&self, i: usize, rows: usize) -> Option<(&[u8], usize)> {
         unsafe {
