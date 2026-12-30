@@ -7,7 +7,7 @@
 //! Для MKV и остальных всё наоборот: открыть файл дёшево, а перестановка дорогая, и у каждого
 //! курсора свой.
 use crate::ff::*;
-use crate::time::T;
+use crate::time::{SEC, T};
 use anyhow::{Result, anyhow};
 use ff_sys::*;
 use std::collections::VecDeque;
@@ -33,7 +33,9 @@ struct Shared {
 impl File {
     pub fn new(path: &Path, inp: Input, index: crate::media::Index) -> Result<Arc<Self>> {
         let params = inp.streams().iter().map(|s| Params::of(*s).ok()).collect();
-        let start = inp.start();
+        // MKV и TS начинаются с разгонного кусочка AAC до нуля (-21 мс). Отсчёт ведём от настоящего нуля,
+        // иначе видео и звук вместе съезжают на долю кадра относительно сетки.
+        let start = if inp.start() > -SEC / 5 { inp.start().max(0) } else { inp.start() };
         let video = inp.streams().iter().find(|s| unsafe { (*(***s).codecpar).codec_type == AVMEDIA_TYPE_VIDEO && (***s).disposition & AV_DISPOSITION_ATTACHED_PIC as i32 == 0 }).map(|s| unsafe { (**s).index });
         let shared = (index.is_empty() && inp.format_name().contains("mp4") && index_complete(&inp)).then(|| Mutex::new(Shared { inp, owner: 0 }));
         Ok(Arc::new(File { path: path.to_owned(), start, params, video, shared, index }))

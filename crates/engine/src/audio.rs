@@ -19,6 +19,8 @@ pub struct AudioReader {
     /// Всё от `floor` до `pos` уже проверено: там тишина.
     floor: i64,
     synced: bool,
+    /// Сколько кусков без метки пропущено после перехода.
+    unknown: u8,
     draining: bool,
     eof: bool,
 }
@@ -35,6 +37,7 @@ impl AudioReader {
             pos: 0,
             floor: i64::MAX,
             synced: false,
+            unknown: 0,
             draining: false,
             eof: false,
         })
@@ -59,6 +62,7 @@ impl AudioReader {
         self.pos = at;
         self.floor = at;
         (self.synced, self.draining, self.eof) = (false, false, false);
+        self.unknown = 0;
     }
 
     /// Заполняет `out` отсчётами начиная с номера `at`. Где звука нет, там тишина.
@@ -123,6 +127,12 @@ impl AudioReader {
     fn push(&mut self, f: &AvFrame) -> Result<()> {
         unsafe {
             let a = &*f.0;
+            // Кусок без метки сразу после перехода - разгон кодека, где его место, неизвестно. Если меток
+            // нет и дальше, значит, их нет во всём файле, и читаем подряд.
+            if !self.synced && a.best_effort_timestamp == NOPTS && a.pts == NOPTS && self.unknown < 8 {
+                self.unknown += 1;
+                return Ok(());
+            }
             let ch = a.ch_layout.nb_channels;
             let key = (a.sample_rate, a.format, ch);
             if self.swr.is_null() || self.key != key {

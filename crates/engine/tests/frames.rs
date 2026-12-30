@@ -40,7 +40,7 @@ fn pts(p: &PathBuf) -> Vec<T> {
         let o = std::process::Command::new(root().join("third_party/ffmpeg/bin/ffprobe.exe")).args(["-v", "error", "-select_streams", "v:0", "-show_entries", e, "-of", "csv=p=0"]).arg(p).output().unwrap();
         String::from_utf8(o.stdout).unwrap().lines().filter_map(|l| l.split(',').next()?.trim().parse::<f64>().ok()).collect::<Vec<_>>()
     };
-    let start = run("format=start_time")[0];
+    let start = run("format=start_time")[0].max(0.0);
     let mut v: Vec<T> = run("packet=pts_time").into_iter().map(|x| secs(x - start)).collect();
     v.sort();
     v

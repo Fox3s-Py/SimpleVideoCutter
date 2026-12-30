@@ -160,8 +160,8 @@ fn short_audio_track_is_silence_not_a_scan() {
 /// сигнал: ни один не должен пропасть, откуда бы ни начали и какими бы порциями ни читали.
 #[test]
 fn late_interleaved_audio_is_not_lost() {
-    let m = media(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/late_audio_6s.mkv"), 1);
-    for (from, step) in [(0i64, 480usize), (0, 4800), (20, 480), (13, 1000)] {
+    for (file, from, step) in [("6s", 0i64, 480usize), ("6s", 0, 4800), ("6s", 20, 480), ("6s", 13, 1000), ("3s", 0, 480), ("3s", 20, 4800)] {
+        let m = media(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("tests/late_audio_{file}.mkv")), 1);
         let mut a = AudioReader::new(&m, m.audio[0].stream).unwrap();
         let mut all = vec![];
         while all.len() < 15 * 96_000 {
@@ -169,7 +169,8 @@ fn late_interleaved_audio_is_not_lost() {
             a.read(from * RATE + all.len() as i64 / 2, &mut b);
             all.extend(b);
         }
-        let heard: Vec<usize> = (0..15).filter(|s| all[s * 96_000..s * 96_000 + 19_200].iter().any(|x| x.abs() > 0.05)).collect();
+        // Начало сигнала обязано попасть в пределах 5 мс от начала секунды.
+        let heard: Vec<usize> = (0..15).filter(|s| all[s * 96_000..].iter().position(|x| x.abs() > 0.05).is_some_and(|k| k < 480)).collect();
         assert_eq!(heard.len(), 15, "с {from} с, порции {step}: слышно {heard:?}");
     }
 }
