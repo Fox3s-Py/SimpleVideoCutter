@@ -18,7 +18,7 @@ fn key(c: &Clip) -> Key {
 }
 /// Просмотр читает с запасом в отдельном потоке, экспорт - напрямую: ему ждать диск не вредно.
 enum Reader {
-    Direct(AudioReader),
+    Direct(Box<AudioReader>),
     Ahead(Ahead),
     /// Файла нет или он не читается.
     Silent,
@@ -27,7 +27,7 @@ impl Reader {
     fn new(pool: &Pool, c: &Clip, at: i64, realtime: bool) -> Self {
         match pool.get(&c.media) {
             Some(m) if realtime => Reader::Ahead(Ahead::new(m.clone(), c.stream, source_sample(c, at))),
-            Some(m) => AudioReader::new(m, c.stream).map_or(Reader::Silent, Reader::Direct),
+            Some(m) => AudioReader::new(m, c.stream).map_or(Reader::Silent, |r| Reader::Direct(Box::new(r))),
             None => Reader::Silent,
         }
     }
@@ -133,7 +133,7 @@ impl Mixer {
             self.chains[i].run(&tl.tracks[i].fx, &mut buf);
             let to = track_gain(&tl, i);
             let from = std::mem::replace(&mut self.gains[i], to);
-            for (k, s) in buf.chunks_exact(2).enumerate() {
+            for (k, s) in buf.as_chunks::<2>().0.iter().enumerate() {
                 let x = k as f32 / BLOCK as f32;
                 for c in 0..2 {
                     let v = s[c] * (from[c] + (to[c] - from[c]) * x);
@@ -144,13 +144,13 @@ impl Mixer {
         }
         let to = db_gain(tl.master);
         let from = std::mem::replace(&mut self.master, to);
-        for (k, s) in bus.chunks_exact_mut(2).enumerate() {
+        for (k, s) in bus.as_chunks_mut::<2>().0.iter_mut().enumerate() {
             let g = from + (to - from) * k as f32 / BLOCK as f32;
             s[0] *= g;
             s[1] *= g;
         }
         self.lim.run(&mut bus);
-        for s in bus.chunks_exact(2) {
+        for s in bus.as_chunks::<2>().0 {
             for c in 0..2 {
                 let p = &mut self.peaks[tl.tracks.len()][c];
                 *p = p.max(s[c].abs());
@@ -187,7 +187,7 @@ impl Mixer {
             let gain = db_gain(c.gain);
             let soft_in = n == 0 || !c.continues(&v[n - 1]) || v[n - 1].gain != c.gain;
             let soft_out = v.get(n + 1).is_none_or(|w| !w.continues(c) || w.gain != c.gain);
-            for (k, f) in part.chunks_exact_mut(2).enumerate() {
+            for (k, f) in part.as_chunks_mut::<2>().0.iter_mut().enumerate() {
                 let at = x + k as i64;
                 let mut k = gain;
                 if soft_in && at - s < EDGE {

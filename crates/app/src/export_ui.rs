@@ -348,14 +348,13 @@ impl App {
                 ui.label(RichText::new("Файл с таким именем уже есть, он будет заменён").color(YELLOW).size(13.0));
             }
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                if text_button(ui, icon::EXPORT, "Сохранить", true, set.is_ok()).clicked() {
-                    if let Ok(s) = set {
+                if text_button(ui, icon::EXPORT, "Сохранить", true, set.is_ok()).clicked()
+                    && let Ok(s) = set {
                         self.prefs.preset = d.preset;
                         self.prefs.export_dir = Some(d.dir.clone());
                         self.save_prefs();
                         d.start(self, s);
                     }
-                }
                 if text_button(ui, "", "Отмена", false, true).clicked() {
                     close = true;
                 }

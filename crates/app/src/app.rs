@@ -490,7 +490,7 @@ impl App {
             Some(p) => self.save_to(p),
             None => {
                 let name = self.default_name();
-                self.job(move || rfd::FileDialog::new().set_title("Сохранить проект").add_filter("Проект VideoCutter", &["vcproj"]).set_file_name(format!("{name}.vcproj")).save_file().map(Job::SaveTo));
+                self.job(move || rfd::FileDialog::new().set_title("Сохранить проект").add_filter("Проект SimpleVideoCutter", &["vcproj"]).set_file_name(format!("{name}.vcproj")).save_file().map(Job::SaveTo));
             }
         }
     }
@@ -1223,7 +1223,7 @@ impl eframe::App for App {
         if self.autosave_at.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
         }
-        let title = if self.tl.is_empty() { "VideoCutter".into() } else { format!("{} - VideoCutter", self.default_name()) };
+        let title = if self.tl.is_empty() { "SimpleVideoCutter".into() } else { format!("{} - SimpleVideoCutter", self.default_name()) };
         if title != self.title {
             ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
             self.title = title;

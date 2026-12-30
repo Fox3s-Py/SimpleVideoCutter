@@ -78,7 +78,7 @@ impl VideoReader {
         self.cur.background = true;
         self.seek(t);
         for _ in 0..2000 {
-            let p = self.cur.next()?;
+            let p = self.cur.next_packet()?;
             unsafe {
                 if (*p.0).flags & AV_PKT_FLAG_KEY as i32 == 0 {
                     continue;
@@ -107,7 +107,7 @@ impl VideoReader {
     }
 
     /// Следующий кадр в порядке показа.
-    pub fn next(&mut self) -> Result<Option<Frame>> {
+    pub fn next_frame(&mut self) -> Result<Option<Frame>> {
         loop {
             if self.done {
                 return self.held.take().map(|(p, d, f)| self.finish(p, p + d, f)).transpose();
@@ -135,7 +135,7 @@ impl VideoReader {
                     return self.finish(p, pts, old).map(Some);
                 }
             } else if r == AVERROR_EAGAIN && !self.draining {
-                match self.cur.next() {
+                match self.cur.next_packet() {
                     Some(p) if self.need_key && unsafe { (*p.0).flags } & AV_PKT_FLAG_KEY as i32 == 0 => {}
                     // Ошибку одного пакета не считаем фатальной: битые места в записях бывают.
                     Some(p) => unsafe {
@@ -160,7 +160,7 @@ impl VideoReader {
         } else if !matches!(f.fmt(), AV_PIX_FMT_YUV420P | AV_PIX_FMT_YUVJ420P) {
             let d = AvFrame::video(f.w(), f.h(), AV_PIX_FMT_YUV420P)?;
             unsafe { ((*d.0).colorspace, (*d.0).color_range) = ((*f.0).colorspace, AVCOL_RANGE_MPEG) }
-            self.scaler.run(&f, &d, (0, 0, f.w(), f.h()), SWS_BILINEAR as u32)?;
+            self.scaler.run(&f, &d, (0, 0, f.w(), f.h()), SWS_BILINEAR)?;
             f = d;
         }
         if self.rotation != 0 {
@@ -272,7 +272,7 @@ impl FrameServer {
         let mut back = SEC;
         let mut fresh = !forward;
         loop {
-            match self.r.next()? {
+            match self.r.next_frame()? {
                 Some(f) => {
                     if fresh && f.pts > t + TOL {
                         // Ключевой кадр оказался позже нужного момента: отступаем раньше.
@@ -293,12 +293,11 @@ impl FrameServer {
                 }
                 None => {
                     // Дальше конца показываем последний кадр.
-                    if let (Some(l), Some(c)) = (&mut self.last, cache) {
-                        if t >= l.pts {
+                    if let (Some(l), Some(c)) = (&mut self.last, cache)
+                        && t >= l.pts {
                             l.end = T::MAX / 2;
                             c.put(self.media.id, l, t);
                         }
-                    }
                     if self.last.is_none() && t > 0 && back < 3600 * SEC {
                         let to = t - back;
                         back *= 4;

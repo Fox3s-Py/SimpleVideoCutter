@@ -3,7 +3,7 @@
 use crate::frames::{AHEAD, Frames};
 use crate::mixer::Mixer;
 use crate::model::Scene;
-use crate::time::{RATE, SEC, SMP, T};
+use crate::time::{RATE, SEC, T};
 use crate::video::{Frame, FrameCache};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::collections::VecDeque;
@@ -443,7 +443,7 @@ fn audio_thread(sh: Arc<Shared>) {
             }
         }
         // Складываем в запас, а карте отдаём в начале следующего круга.
-        held.extend(out.chunks_exact(2).map(|s| [s[0], s[1]]));
+        held.extend(out.as_chunks::<2>().0.iter().map(|s| [s[0], s[1]]));
     }
 }
 
@@ -476,9 +476,9 @@ impl Resampler {
             let n = x.len() as i32 / 2;
             let max = ff_sys::swr_get_out_samples(self.swr, n).max(0);
             let mut out = vec![0f32; max as usize * 2];
-            let mut op = out.as_mut_ptr() as *mut u8;
+            let op = out.as_mut_ptr() as *mut u8;
             let ip = [x.as_ptr() as *const u8];
-            let got = ff_sys::swr_convert(self.swr, &mut op, max, ip.as_ptr() as *mut *const u8, n).max(0);
+            let got = ff_sys::swr_convert(self.swr, &op, max, ip.as_ptr() as *mut *const u8, n).max(0);
             out.truncate(got as usize * 2);
             out
         }
@@ -534,11 +534,6 @@ fn open_output(sh: &Arc<Shared>) -> Option<(cpal::Stream, u32)> {
         .ok()?;
     stream.play().ok()?;
     Some((stream, rate))
-}
-
-/// Сколько отсчётов сведения в тиках (для внешних расчётов).
-pub const fn samples(t: T) -> i64 {
-    t / SMP
 }
 
 #[cfg(test)]

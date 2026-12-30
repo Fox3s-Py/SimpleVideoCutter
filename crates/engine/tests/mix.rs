@@ -3,7 +3,7 @@ use common::*;
 use engine::mixer::Mixer;
 use engine::model::*;
 use engine::time::*;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 fn scene(files: &[PathBuf]) -> Scene {
@@ -38,8 +38,8 @@ fn with(s: &Scene, f: impl FnOnce(&mut Timeline)) -> Scene {
     f(&mut t);
     Scene { tl: Arc::new(t), pool: s.pool.clone() }
 }
-fn wav(p: &PathBuf) -> Vec<f32> {
-    ffmpeg(&["-i", p.to_str().unwrap(), "-ac", "1", "-ar", "48000", "-f", "f32le", "-"]).chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect()
+fn wav(p: &Path) -> Vec<f32> {
+    ffmpeg(&["-i", p.to_str().unwrap(), "-ac", "1", "-ar", "48000", "-f", "f32le", "-"]).as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect()
 }
 fn rms(v: impl Iterator<Item = f32>) -> f64 {
     let (mut s, mut n) = (0f64, 0);

@@ -8,9 +8,10 @@ BEGIN
   BEGIN
     BLOCK "041904B0"
     BEGIN
-      VALUE "FileDescription", L"VideoCutter"
-      VALUE "ProductName", L"VideoCutter"
-      VALUE "ProductVersion", L"0.1.0"
+      VALUE "FileDescription", "SimpleVideoCutter"
+      VALUE "ProductName", "SimpleVideoCutter"
+      VALUE "FileVersion", "0.1.0"
+      VALUE "ProductVersion", "0.1.0"
     END
   END
   BLOCK "VarFileInfo"

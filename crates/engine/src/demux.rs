@@ -34,7 +34,7 @@ struct Shared {
 
 impl File {
     pub fn new(path: &Path, inp: Input, index: crate::media::Index) -> Result<Arc<Self>> {
-        let params = inp.streams().iter().map(|s| Params::of(*s).ok()).collect();
+        let params = inp.streams().iter().map(|s| unsafe { Params::of(*s) }.ok()).collect();
         // MKV и TS начинаются с разгонного кусочка AAC до нуля (-21 мс). Отсчёт ведём от настоящего нуля,
         // иначе видео и звук вместе съезжают на долю кадра относительно сетки.
         let start = if inp.start() > -SEC / 5 { inp.start().max(0) } else { inp.start() };
@@ -166,18 +166,19 @@ impl Cursor {
         }
     }
 
-    pub fn next(&mut self) -> Option<Packet> {
+    pub fn next_packet(&mut self) -> Option<Packet> {
         if self.q.is_empty() && !self.eof {
             self.fill();
         }
         self.q.pop_front()
     }
 
-    /// Как `next`, но не ищет дальше `t`. Если дорожка звука кончилась раньше видео, иначе пришлось бы
+    /// Как `next_packet`, но не ищет дальше `t`. Если дорожка звука кончилась раньше видео, иначе пришлось бы
     /// дочитать до конца весь многогигабайтный файл. `Err` - до `t` пакетов нет, но файл не кончился.
+    #[allow(clippy::result_unit_err)]
     pub fn next_until(&mut self, t: T) -> Result<Option<Packet>, ()> {
         self.limit = Some(t);
-        let p = self.next();
+        let p = self.next_packet();
         self.limit = None;
         if p.is_none() && !self.eof { Err(()) } else { Ok(p) }
     }

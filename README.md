@@ -1,10 +1,10 @@
-# VideoCutter
+# SimpleVideoCutter
 
 Личный видеоредактор для нарезки игровых откатов и записей созвонов. Rust, FFmpeg, Windows 10/11.
 
 ## Запуск
-Готовая программа лежит в `dist/VideoCutter`. Папку можно перенести куда угодно, установка не нужна.
-Файлы DLL рядом с `VideoCutter.exe` обязательны: это FFmpeg.
+Готовая программа лежит в `dist/SimpleVideoCutter`. Папку можно перенести куда угодно, установка не нужна.
+Файлы DLL рядом с `SimpleVideoCutter.exe` обязательны: это FFmpeg.
 
 ## Что умеет
 - Открывает MP4, MKV, MOV, WebM, TS и другие форматы, H.264, HEVC, AV1, записи до 24 часов.
@@ -23,12 +23,13 @@
 
     powershell -ExecutionPolicy Bypass -File tools/dist.ps1
 
-собирает готовую папку `dist/VideoCutter`. Тесты: `cargo test`.
+собирает готовую папку `dist/SimpleVideoCutter`. Тесты: `cargo test`.
 
 ## Устройство
 - `crates/ff-sys` - привязки к FFmpeg 8.1.
 - `crates/engine` - чтение файлов, монтажная модель, звук, плеер, экспорт. Об интерфейсе не знает.
 - `crates/app` - окно программы на egui. Правила вида - в `DESIGN.md`.
-- `tools/robot.sh` - прогон программы по сценарию со снимками экрана (сборка: `cargo build --profile robot --features robot -p videocutter`).
+- `crates/engine/examples` - замеры: `bench` (открытие и прыжки по файлу), `stall` (воспроизведение при занятом диске), `check24` (сверка кадров экспорта с исходником).
+- `tools/robot.sh` - прогон программы по сценарию со снимками экрана (сборка: `cargo build --profile robot --features robot -p simple-video-cutter`).
 
 FFmpeg собран с x264 и x265, поэтому готовая папка распространяется на условиях GPL.

@@ -107,7 +107,7 @@ fn real_rate(f: &std::sync::Arc<File>, stream: i32) -> Option<f64> {
     let mut c = Cursor::new(f, stream).ok()?;
     c.seek(0);
     let tb = c.tb;
-    let mut t: Vec<T> = (0..400).map_while(|_| c.next()).filter_map(|p| unsafe { ((*p.0).pts != NOPTS).then(|| to_t((*p.0).pts, tb)) }).collect();
+    let mut t: Vec<T> = (0..400).map_while(|_| c.next_packet()).filter_map(|p| unsafe { ((*p.0).pts != NOPTS).then(|| to_t((*p.0).pts, tb)) }).collect();
     t.sort_unstable();
     let mut d: Vec<T> = t.windows(2).map(|w| w[1] - w[0]).filter(|d| *d > 0).collect();
     d.sort_unstable();

@@ -2,7 +2,7 @@
 //! Тестовые ролики: номер кадра закодирован чёрно-белыми полосами, поэтому кадр опознаётся точно.
 use engine::media::Media;
 use engine::video::Frame;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 
@@ -46,7 +46,7 @@ pub fn number(f: &Frame) -> i64 {
     let row = f.av.h() as usize / 2;
     (0..16).map(|i| ((p[row * l + i * k + k / 2] > 125) as i64) << i).sum()
 }
-pub fn open(p: &PathBuf) -> Arc<Media> {
+pub fn open(p: &Path) -> Arc<Media> {
     engine::ff::init();
     Arc::new(Media::open(p, 1).unwrap())
 }

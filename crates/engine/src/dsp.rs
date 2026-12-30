@@ -32,7 +32,7 @@ impl Biquad {
         Self::new([1.0, -2.0 * c, 1.0], [1.0 + al, -2.0 * c, 1.0 - al])
     }
     fn run(&mut self, buf: &mut [f32]) {
-        for s in buf.chunks_exact_mut(2) {
+        for s in buf.as_chunks_mut::<2>().0 {
             for (x, z) in s.iter_mut().zip(&mut self.z) {
                 let i = *x as f64;
                 let y = self.c[0] * i + z[0];
@@ -105,7 +105,7 @@ impl Chain {
                 want = 0.0;
             }
             let (mut inp, mut wet) = ([[0f32; BLOCK]; 2], [[0f32; BLOCK]; 2]);
-            for (i, s) in buf.chunks_exact(2).enumerate() {
+            for (i, s) in buf.as_chunks::<2>().0.iter().enumerate() {
                 inp[0][i] = s[0] * 32768.0;
                 inp[1][i] = s[1] * 32768.0;
             }
@@ -140,7 +140,7 @@ impl Chain {
         }
         let to = if !on || self.hold > 0 { 1.0 } else { (self.gate - 0.12).max(0.02) };
         if self.gate != 1.0 || to != 1.0 {
-            for (i, s) in buf.chunks_exact_mut(2).enumerate() {
+            for (i, s) in buf.as_chunks_mut::<2>().0.iter_mut().enumerate() {
                 let k = self.gate + (to - self.gate) * i as f32 / BLOCK as f32;
                 s[0] *= k;
                 s[1] *= k;
@@ -156,7 +156,7 @@ impl Chain {
         }
         let to = if fx.level { fx.level_amount.clamp(0.0, 1.0) } else { 0.0 };
         let (up, down) = (1.0 - (-1.0 / (0.004 * RATE)).exp(), 1.0 - (-1.0 / (0.15 * RATE)).exp());
-        for (i, s) in buf.chunks_exact_mut(2).enumerate() {
+        for (i, s) in buf.as_chunks_mut::<2>().0.iter_mut().enumerate() {
             let k = self.level + (to - self.level) * i as f32 / BLOCK as f32;
             let p = s[0].abs().max(s[1].abs());
             self.env += (p - self.env) * if p > self.env { up } else { down };
@@ -190,7 +190,7 @@ impl Default for Limiter {
 impl Limiter {
     /// Задержка `LOOK - 1` отсчётов.
     pub fn run(&mut self, buf: &mut [f32]) {
-        for s in buf.chunks_exact_mut(2) {
+        for s in buf.as_chunks_mut::<2>().0 {
             let peak = s[0].abs().max(s[1].abs());
             let t = if peak > CEIL { CEIL / peak } else { 1.0 };
             while self.win.back().is_some_and(|w| w.1 >= t) {

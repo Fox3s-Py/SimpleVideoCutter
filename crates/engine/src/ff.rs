@@ -71,7 +71,7 @@ impl AvFrame {
         unsafe {
             (*f.0).width = w;
             (*f.0).height = h;
-            (*f.0).format = fmt as i32;
+            (*f.0).format = fmt;
             ck(av_frame_get_buffer(f.0, 0), "память кадра")?;
         }
         Ok(f)
@@ -195,7 +195,9 @@ pub struct Params(pub *mut AVCodecParameters, pub AVRational);
 unsafe impl Send for Params {}
 unsafe impl Sync for Params {}
 impl Params {
-    pub fn of(s: *mut AVStream) -> Result<Self> {
+    /// # Safety
+    /// `s` - поток открытого файла.
+    pub unsafe fn of(s: *mut AVStream) -> Result<Self> {
         unsafe {
             let p = Params(avcodec_parameters_alloc(), (*s).time_base);
             ck(avcodec_parameters_copy(p.0, (*s).codecpar), "параметры потока")?;
@@ -209,7 +211,9 @@ impl Drop for Params {
     }
 }
 
-pub fn dict_get(d: *mut AVDictionary, key: &str) -> Option<String> {
+/// # Safety
+/// `d` - словарь открытого файла или ноль.
+pub unsafe fn dict_get(d: *mut AVDictionary, key: &str) -> Option<String> {
     unsafe {
         let e = av_dict_get(d, cstr(key).as_ptr(), std::ptr::null(), 0);
         if e.is_null() { None } else { Some(CStr::from_ptr((*e).value).to_string_lossy().into_owned()).filter(|s| !s.is_empty()) }
@@ -287,7 +291,7 @@ impl ToneMap {
         unsafe {
             if self.0.is_null() {
                 self.0 = sws_alloc_context();
-                (*self.0).flags = SWS_BILINEAR as u32;
+                (*self.0).flags = SWS_BILINEAR;
                 (*self.0).threads = 0;
                 (*self.0).intent = SWS_INTENT_PERCEPTUAL as i32;
             }

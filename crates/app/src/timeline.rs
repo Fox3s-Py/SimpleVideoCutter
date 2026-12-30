@@ -271,12 +271,11 @@ impl App {
         self.view.follow = playing;
     }
 
-    fn snap_to(&self, body: Rect, points: &[T], skip: &Ids, playhead: bool) -> Option<(T, T)> {
+    fn snap_to(&self, points: &[T], skip: &Ids, playhead: bool) -> Option<(T, T)> {
         if !self.view.snap {
             return None;
         }
         let reach = secs(8.0 / self.view.zoom);
-        let _ = body;
         let mut near = self.tl.markers.clone();
         near.extend(self.tl.clips().filter(|(_, c)| !skip.contains(&c.id)).flat_map(|(_, c)| [c.start, c.end()]));
         near.extend([0]);
@@ -379,11 +378,10 @@ impl App {
         match &mut drag {
             Some(Drag::Scrub) => {
                 let mut t = self.view.t(body, pos.x);
-                if mods.shift {
-                    if let Some((_, n)) = self.snap_to(body, &[t], &Ids::new(), false) {
+                if mods.shift
+                    && let Some((_, n)) = self.snap_to(&[t], &Ids::new(), false) {
                         t = n;
                     }
-                }
                 self.seek(t);
             }
             Some(Drag::Move { ids, from, grab, lane, moved }) => {
@@ -395,7 +393,7 @@ impl App {
                     let pts: Vec<T> = f.clips().filter(|(_, c)| ids.contains(&c.id)).flat_map(|(_, c)| [c.start + raw, c.end() + raw]).collect();
                     // Липнем к тому, что было до начала движения, а не к уже сдвинутому.
                     let now = std::mem::replace(&mut self.tl, f.clone());
-                    if let Some((d, n)) = self.snap_to(body, &pts, ids, true) {
+                    if let Some((d, n)) = self.snap_to(&pts, ids, true) {
                         dt = raw + d;
                         self.view.snap_line = Some(n);
                     }
@@ -413,12 +411,11 @@ impl App {
                 let f = from.clone();
                 let first = f.clips().find(|(_, c)| ids.contains(&c.id)).map(|(_, c)| if *edge == Edge::Start { c.start } else { c.end() });
                 let mut dt = fps.snap(raw);
-                if let Some(e) = first {
-                    if let Some((d, n)) = self.snap_to(body, &[e + raw], ids, true) {
+                if let Some(e) = first
+                    && let Some((d, n)) = self.snap_to(&[e + raw], ids, true) {
                         dt = raw + d;
                         self.view.snap_line = Some(n);
                     }
-                }
                 let (ids, e, pool) = (ids.clone(), *edge, self.pool.clone());
                 let mut done = 0;
                 self.live(Some(&f), |l| done = l.trim(&ids, e, dt, &|m| pool.get(&m).map_or(0, |m| m.dur)));
@@ -703,8 +700,9 @@ impl App {
                 self.thumb_tex.remove(&k);
             }
         }
-        let Some((_, r)) = lay.lanes.first().filter(|(_, r)| r.bottom() > body.top()) else { return };
-        let _ = r;
+        if lay.lanes.first().is_none_or(|(_, r)| r.bottom() <= body.top()) {
+            return;
+        }
         let (t0, t1) = (self.view.t(body, body.left()), self.view.t(body, body.right()));
         let mut want: Vec<(thumbs::Key, _)> = vec![];
         for c in self.tl.video.iter().filter(|c| c.end() > t0 && c.start < t1) {
@@ -762,11 +760,10 @@ impl App {
         if let Some(t) = self.view.snap_line {
             p.vline(self.view.x(body, t), ruler.bottom()..=body.bottom(), Stroke::new(1.5, Color32::WHITE));
         }
-        if let Some(Drag::Band(o, _)) = &self.view.drag {
-            if let Some(q) = self.ctx.input(|i| i.pointer.latest_pos()) {
+        if let Some(Drag::Band(o, _)) = &self.view.drag
+            && let Some(q) = self.ctx.input(|i| i.pointer.latest_pos()) {
                 p.rect(Rect::from_two_pos(*o, q), 2.0, Color32::from_white_alpha(18), Stroke::new(1.0, Color32::from_white_alpha(140)), StrokeKind::Inside);
             }
-        }
         // На крупном масштабе показываем ширину текущего кадра.
         let t = self.player.time();
         let x = self.view.x(body, t);

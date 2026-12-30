@@ -554,7 +554,7 @@ impl Painter {
                 own(&av)
             } else {
                 let d = self.black()?;
-                self.sc.run(&av, &d, r, SWS_BICUBIC as u32)?;
+                self.sc.run(&av, &d, r, SWS_BICUBIC)?;
                 d
             };
             self.last = Some((av, made));

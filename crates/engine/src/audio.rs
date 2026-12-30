@@ -181,8 +181,8 @@ impl AudioReader {
             let k = if ch == 1 { 1 } else { 2 };
             let old = self.buf.len();
             let mut tmp = vec![0f32; max as usize * k];
-            let mut op = tmp.as_mut_ptr() as *mut u8;
-            let got = ck(swr_convert(self.swr, &mut op, max, a.extended_data as *mut *const u8, a.nb_samples), "преобразование звука")? as usize;
+            let op = tmp.as_mut_ptr() as *mut u8;
+            let got = ck(swr_convert(self.swr, &op, max, a.extended_data as *mut *const u8, a.nb_samples), "преобразование звука")? as usize;
             if k == 1 {
                 self.buf.extend(tmp[..got].iter().flat_map(|&s| [s, s]));
             } else {

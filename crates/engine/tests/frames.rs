@@ -3,7 +3,7 @@ use common::*;
 use engine::audio::AudioReader;
 use engine::time::*;
 use engine::video::{FrameCache, FrameServer};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Случайные прыжки, шаги вперёд и назад: каждый раз должен прийти ровно тот кадр.
 fn check(p: PathBuf, fps: Fps, count: i64) {
@@ -35,7 +35,7 @@ fn check(p: PathBuf, fps: Fps, count: i64) {
 }
 
 /// Настоящие метки кадров по версии ffprobe, от начала файла.
-fn pts(p: &PathBuf) -> Vec<T> {
+fn pts(p: &Path) -> Vec<T> {
     let run = |e: &str| {
         let o = std::process::Command::new(root().join("third_party/ffmpeg/bin/ffprobe.exe")).args(["-v", "error", "-select_streams", "v:0", "-show_entries", e, "-of", "csv=p=0"]).arg(p).output().unwrap();
         String::from_utf8(o.stdout).unwrap().lines().filter_map(|l| l.split(',').next()?.trim().parse::<f64>().ok()).collect::<Vec<_>>()
@@ -121,10 +121,10 @@ fn shared_file_cursors() {
     }
 }
 
-fn decode(p: &PathBuf, i: usize) -> Vec<f32> {
+fn decode(p: &Path, i: usize) -> Vec<f32> {
     // -af aresample=async нужен, чтобы ffmpeg тоже учёл начало записи и дыры.
     let b = ffmpeg(&["-i", p.to_str().unwrap(), "-map", &format!("0:a:{i}"), "-ac", "1", "-ar", "48000", "-f", "f32le", "-"]);
-    b.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect()
+    b.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect()
 }
 fn same(got: &[f32], want: &[f32], at: i64, what: &str) {
     for i in 0..got.len() / 2 {

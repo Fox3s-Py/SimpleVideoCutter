@@ -5,7 +5,7 @@ use engine::mixer::Mixer;
 use engine::model::*;
 use engine::time::*;
 use engine::video::FrameServer;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -37,7 +37,7 @@ fn video(codec: VCodec, gpu: bool, rate: Rate) -> VideoOut {
 fn aac() -> Option<AudioOut> {
     Some(AudioOut { codec: ACodec::Aac, kbps: 192, track: None })
 }
-fn check_frames(p: &PathBuf, want: &[Option<i64>], fps: Fps) {
+fn check_frames(p: &Path, want: &[Option<i64>], fps: Fps) {
     let m = open(p);
     let mut s = FrameServer::new(&m, 2).unwrap();
     let count = String::from_utf8(std::process::Command::new(root().join("third_party/ffmpeg/bin/ffprobe.exe")).args(["-v", "error", "-select_streams", "v", "-count_packets", "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0"]).arg(p).output().unwrap().stdout).unwrap();
@@ -87,7 +87,7 @@ fn audio_matches_the_mix() {
     for (name, codec) in [("a.wav", ACodec::Wav), ("a.flac", ACodec::Flac), ("a.mp3", ACodec::Mp3), ("a.m4a", ACodec::Aac), ("a.opus", ACodec::Opus)] {
         let p = out(name);
         run(&s, &Settings { path: p.clone(), range: (0, s.tl.dur()), video: None, audio: Some(AudioOut { codec, kbps: 256, track: None }) }, &Progress::default()).unwrap();
-        let got: Vec<f32> = ffmpeg(&["-i", p.to_str().unwrap(), "-ar", "48000", "-ac", "2", "-f", "f32le", "-"]).chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect();
+        let got: Vec<f32> = ffmpeg(&["-i", p.to_str().unwrap(), "-ar", "48000", "-ac", "2", "-f", "f32le", "-"]).as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect();
         if matches!(codec, ACodec::Wav | ACodec::Flac) {
             assert_eq!(got.len(), want.len(), "{name}");
             assert!(got.iter().zip(&want).all(|(a, b)| (a - b).abs() < 1e-4), "{name}");

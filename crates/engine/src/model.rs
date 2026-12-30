@@ -278,11 +278,10 @@ impl Timeline {
         self.markers.iter_mut().for_each(|t| *t = f(*t));
         self.mark_in = self.mark_in.map(f);
         self.mark_out = self.mark_out.map(f);
-        if let (Some(i), Some(o)) = (self.mark_in, self.mark_out) {
-            if i >= o {
+        if let (Some(i), Some(o)) = (self.mark_in, self.mark_out)
+            && i >= o {
                 (self.mark_in, self.mark_out) = (None, None);
             }
-        }
         self.markers.dedup();
     }
     /// Оставить только отрезок и сдвинуть его в начало.
@@ -319,15 +318,17 @@ impl Timeline {
     /// - дальше на ней звук, связанный со сдвигаемым видео, - вырезаем кусок и из неё;
     /// - связи нет, а места хватает - лежащее не режем, остальное двигаем;
     /// - места нет - дорожка стоит, и вместе с ней стоят все, кто с ней связан.
+    ///
     /// Главное правило: связанные клипы либо едут вместе, либо не едет никто.
     fn close(&mut self, a: T, b: T) {
         let lanes = self.lanes();
         // Всё, что звучит или видно правее пустоты, в том числе начавшееся раньше неё.
         let links: Vec<BTreeSet<u32>> = lanes.iter().map(|l| self.lane(*l).iter().filter(|c| c.end() > b).map(|c| c.link).collect()).collect();
         // Добавляет в набор дорожки, связанные с уже входящими, пока есть что добавлять.
-        let spread = |set: &mut Vec<bool>, allowed: &[bool]| loop {
-            let Some(i) = (0..set.len()).find(|&i| !set[i] && allowed[i] && (0..set.len()).any(|k| set[k] && !links[i].is_disjoint(&links[k]))) else { break };
-            set[i] = true;
+        let spread = |set: &mut Vec<bool>, allowed: &[bool]| {
+            while let Some(i) = (0..set.len()).find(|&i| !set[i] && allowed[i] && (0..set.len()).any(|k| set[k] && !links[i].is_disjoint(&links[k]))) {
+                set[i] = true;
+            }
         };
         let busy: Vec<bool> = lanes.iter().map(|l| self.lane(*l).iter().any(|c| c.start < b && c.end() > a)).collect();
         let all = vec![true; lanes.len()];
@@ -462,11 +463,10 @@ impl Timeline {
     pub fn add_media(&mut self, m: &Media, at: T) -> Ids {
         let link = self.next_id;
         let mut items = vec![];
-        if let Some(v) = &m.video {
-            if self.is_empty() {
+        if let Some(v) = &m.video
+            && self.is_empty() {
                 (self.fps, self.w, self.h) = (v.fps, v.w & !1, v.h & !1);
             }
-        }
         let at = self.fps.snap(at.max(0));
         // Длину режем до целого числа кадров, чтобы следующий клип встал встык и на сетку.
         let f = self.fps.frame();
@@ -489,11 +489,10 @@ impl Timeline {
             while i >= self.tracks.len() {
                 self.tracks.push(Track::default());
             }
-            if self.tracks[i].name.is_empty() {
-                if let Some(t) = &a.title {
+            if self.tracks[i].name.is_empty()
+                && let Some(t) = &a.title {
                     self.tracks[i].name = t.chars().take(24).collect();
                 }
-            }
             items.push((Lane::A(i), mk(self, a.stream)));
             i += 1;
         }

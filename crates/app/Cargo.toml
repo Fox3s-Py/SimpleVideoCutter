@@ -1,10 +1,10 @@
 [package]
-name = "videocutter"
+name = "simple-video-cutter"
 version.workspace = true
 edition.workspace = true
 
 [[bin]]
-name = "VideoCutter"
+name = "SimpleVideoCutter"
 path = "src/main.rs"
 
 [features]

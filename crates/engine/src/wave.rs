@@ -4,7 +4,7 @@ use crate::audio::AudioReader;
 use crate::media::Media;
 use crate::time::{RATE, SMP, T};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::*};
+use std::sync::atomic::{AtomicBool, Ordering::*};
 use std::sync::{Arc, Condvar, Mutex};
 
 /// Идёт воспроизведение: волна читает диск вполсилы, чтобы картинка и звук не запинались.
@@ -52,7 +52,6 @@ struct Inner {
     view: Mutex<(usize, usize)>,
     cv: Condvar,
     quit: AtomicBool,
-    done: AtomicUsize,
 }
 pub struct Wave {
     i: Arc<Inner>,
@@ -62,14 +61,10 @@ pub struct Wave {
 impl Wave {
     pub fn new(m: &Arc<Media>, stream: i32, wake: impl Fn() + Send + 'static) -> Self {
         let n = (m.dur / TILE + 1) as usize;
-        let i = Arc::new(Inner { tiles: Mutex::new(vec![None; n]), view: Mutex::new((0, n)), cv: Condvar::new(), quit: AtomicBool::new(false), done: AtomicUsize::new(0) });
+        let i = Arc::new(Inner { tiles: Mutex::new(vec![None; n]), view: Mutex::new((0, n)), cv: Condvar::new(), quit: AtomicBool::new(false) });
         let (a, m) = (i.clone(), m.clone());
         std::thread::Builder::new().name("wave".into()).spawn(move || work(a, m, stream, n, wake)).unwrap();
         Wave { i, n }
-    }
-    /// Готовность, 0..1.
-    pub fn progress(&self) -> f32 {
-        self.i.done.load(Relaxed) as f32 / self.n as f32
     }
     /// Пики для столбиков экрана: `at(k)` - начало k-го столбика во времени файла. `None` - ещё не
     /// посчитано. Второе значение `false` - оценка по ближайшему готовому куску.
@@ -114,11 +109,10 @@ fn next(tiles: &[Option<Arc<Tile>>], (a, b): (usize, usize), last: usize) -> Opt
     let b = b.min(tiles.len());
     // Видимое: сначала каждая 256-я плитка, потом каждая 64-я и так далее.
     for s in [256, 64, 16] {
-        if b.saturating_sub(a) > s * 4 {
-            if let Some(i) = (a.div_ceil(s) * s..b).step_by(s).find(|i| tiles[*i].is_none()) {
+        if b.saturating_sub(a) > s * 4
+            && let Some(i) = (a.div_ceil(s) * s..b).step_by(s).find(|i| tiles[*i].is_none()) {
                 return Some(i);
             }
-        }
     }
     // Подряд от последней: читать дальше без перехода дешевле всего.
     let near = |r: std::ops::Range<usize>| r.into_iter().find(|i| tiles[*i].is_none());
@@ -131,7 +125,6 @@ fn work(i: Arc<Inner>, m: Arc<Media>, stream: i32, n: usize, wake: impl Fn()) {
     if let Some(d) = file.as_ref().and_then(|f| std::fs::read(f).ok()).filter(|d| d.len() == n * PER) {
         let v = d.chunks(PER).map(|c| Some(Tile::new(c.to_vec()))).collect();
         *i.tiles.lock().unwrap() = v;
-        i.done.store(n, Relaxed);
         wake();
         return;
     }
@@ -150,9 +143,8 @@ fn work(i: Arc<Inner>, m: Arc<Media>, stream: i32, n: usize, wake: impl Fn()) {
         if PLAYING.load(Relaxed) {
             std::thread::sleep(begun.elapsed().mul_f32(3.0).min(std::time::Duration::from_millis(400)));
         }
-        let p = buf.chunks_exact(STEP * 2).map(|c| (c.iter().fold(0f32, |a, b| a.max(b.abs())).min(1.0) * 255.0).round() as u8).collect();
+        let p = buf.as_chunks::<{ STEP * 2 }>().0.iter().map(|c| (c.iter().fold(0f32, |a, b| a.max(b.abs())).min(1.0) * 255.0).round() as u8).collect();
         i.tiles.lock().unwrap()[k] = Some(Tile::new(p));
-        i.done.fetch_add(1, Relaxed);
         last = k + 1;
         if told.elapsed().as_millis() > 60 {
             told = std::time::Instant::now();
@@ -171,7 +163,13 @@ fn work(i: Arc<Inner>, m: Arc<Media>, stream: i32, n: usize, wake: impl Fn()) {
 }
 
 pub fn data_dir() -> Option<PathBuf> {
-    let d = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("VideoCutter");
+    let root = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
+    let (d, old) = (root.join("SimpleVideoCutter"), root.join("VideoCutter"));
+    // Раньше программа называлась VideoCutter. Настройки и автосохранения забираем с собой, а если
+    // папка занята (открыта прежняя версия), пока работаем с ней: монтажи не должны потеряться.
+    if !d.exists() && old.exists() && std::fs::rename(&old, &d).is_err() {
+        return Some(old);
+    }
     std::fs::create_dir_all(&d).ok()?;
     Some(d)
 }
