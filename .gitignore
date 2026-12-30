@@ -1,0 +1,10 @@
+/target/
+/dist/
+/third_party/
+/testdata/
+*.mp4
+*.mkv
+*.mov
+*.wav
+*.mp3
+*.env
