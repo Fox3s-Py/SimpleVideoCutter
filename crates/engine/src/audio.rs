@@ -44,6 +44,9 @@ impl AudioReader {
         self.cur.batch = 600;
         self
     }
+    pub fn worst_skip(&self) -> usize {
+        self.cur.worst_skip
+    }
     fn end(&self) -> i64 {
         self.pos + self.buf.len() as i64 / 2
     }
@@ -133,6 +136,8 @@ impl AudioReader {
                 ck(swr_init(self.swr), "преобразование звука")?;
                 self.key = key;
             }
+            // Сколько отсчётов из начала этого куска уже в прошлом.
+            let mut late = 0;
             let ts = if a.best_effort_timestamp != NOPTS { a.best_effort_timestamp } else { a.pts };
             if ts != NOPTS {
                 let p = (to_t(ts, self.cur.tb) - self.cur.file.start + SMP / 2).div_euclid(SMP);
@@ -153,6 +158,7 @@ impl AudioReader {
                 } else if p < want - RATE / 50 {
                     let cut = ((want - p) as usize * 2).min(self.buf.len());
                     self.buf.truncate(self.buf.len() - cut);
+                    late = (want - p) as usize - cut / 2;
                 }
             }
             let max = swr_get_out_samples(self.swr, a.nb_samples);
@@ -160,6 +166,7 @@ impl AudioReader {
                 bail!("преобразование звука");
             }
             let k = if ch == 1 { 1 } else { 2 };
+            let old = self.buf.len();
             let mut tmp = vec![0f32; max as usize * k];
             let mut op = tmp.as_mut_ptr() as *mut u8;
             let got = ck(swr_convert(self.swr, &mut op, max, a.extended_data as *mut *const u8, a.nb_samples), "преобразование звука")? as usize;
@@ -168,6 +175,8 @@ impl AudioReader {
             } else {
                 self.buf.extend_from_slice(&tmp[..got * 2]);
             }
+            // Пакет пришёл слишком поздно: его время уже отыграно, и вставлять его сюда нельзя.
+            self.buf.drain(old..old + (late * 2).min(self.buf.len() - old));
             Ok(())
         }
     }

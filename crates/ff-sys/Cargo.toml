@@ -7,3 +7,6 @@ links = "ffmpeg"
 
 [lib]
 doctest = false
+# Встроенные тесты bindgen сверяются с размерами типов Linux. Для Windows раскладку проверяет
+# tools/check_layout.py по настоящим заголовкам.
+test = false

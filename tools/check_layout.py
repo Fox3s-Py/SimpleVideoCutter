@@ -1,4 +1,12 @@
-import re
+"""Готовит две программы, C и Rust, которые печатают размеры и смещения структур FFmpeg.
+Вывод должен совпасть. Запуск из корня проекта:
+  python tools/check_layout.py
+  third_party/llvm-mingw/bin/x86_64-w64-mingw32-clang.exe -Ithird_party/ffmpeg/include target/layout.c -o target/layout_c.exe
+  target/layout_c.exe  и  cargo run -p ff-sys --example layout
+После проверки удалить crates/ff-sys/examples."""
+import os, re
+os.makedirs("crates/ff-sys/examples", exist_ok=True)
+os.makedirs("target", exist_ok=True)
 src=open('crates/ff-sys/src/binding.rs',encoding='utf8').read()
 names="AVFrame AVPacket AVCodecContext AVCodecParameters AVFormatContext AVStream AVIndexEntry AVRational AVChannelLayout AVCodec AVOutputFormat AVInputFormat AVIOContext AVBufferRef AVHWDeviceContext AVHWFramesContext AVPacketSideData AVDictionaryEntry AVProgram AVChapter AVCodecHWConfig AVPixFmtDescriptor AVComponentDescriptor SwsContext AVIOInterruptCB".split()
 c=['#include <stdio.h>','#include <stddef.h>']+['#include <%s>'%h for h in ('libavcodec/avcodec.h','libavformat/avformat.h','libavutil/hwcontext.h','libavutil/pixdesc.h','libswscale/swscale.h')]+['int main(){']

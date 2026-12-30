@@ -140,15 +140,14 @@ fn short_audio_track_is_silence_not_a_scan() {
     let m = media(&p, 1);
     let mut a = AudioReader::new(&m, m.audio[0].stream).unwrap();
     let mut b = vec![0f32; 9600];
-    let mut worst = 0.0f64;
     for i in 0..340 {
-        let t = std::time::Instant::now();
         a.read(i * 4800, &mut b);
-        worst = worst.max(t.elapsed().as_secs_f64());
         let loud = b.iter().any(|x| x.abs() > 0.05);
         assert_eq!(loud, i < 51 && (i < 50 || loud), "{i}");
     }
-    assert!(worst < 0.08, "{worst}");
+    // В файле 2400 кадров видео, после конца звука их 2100. Заглядывать можно не дальше пары секунд.
+    eprintln!("чужих пакетов за раз: {}", a.worst_skip());
+    assert!(a.worst_skip() < 200);
     // И звук, начавшийся позже, на своём месте.
     let p = make("late_audio.mkv", &["-f", "lavfi", "-i", &bars("60"), "-itsoffset", "8", "-f", "lavfi", "-i", "sine=f=440:r=48000", "-t", "20", "-c:v", "libx264", "-c:a", "flac"]);
     let m = media(&p, 1);

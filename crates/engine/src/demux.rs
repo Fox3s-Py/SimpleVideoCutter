@@ -80,6 +80,8 @@ pub struct Cursor {
     eof: bool,
     /// Дальше этого времени искать пакеты не нужно: см. `next_until`.
     limit: Option<T>,
+    /// Самое большое число чужих пакетов, прочитанных за один раз: по нему тест видит лишнее чтение.
+    pub worst_skip: usize,
     /// Сколько пакетов брать за раз. Передача указателя другому курсору на суточном MP4 стоит
     /// несколько миллисекунд, поэтому фоновому чтению подряд выгодны большие порции.
     pub batch: usize,
@@ -107,7 +109,7 @@ impl Cursor {
             Some(i)
         };
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        Ok(Cursor { file: file.clone(), stream, tb, id, own, q: VecDeque::new(), last: None, seek_to: None, eof: false, limit: None, batch: 48 })
+        Ok(Cursor { file: file.clone(), stream, tb, id, own, q: VecDeque::new(), last: None, seek_to: None, eof: false, limit: None, worst_skip: 0, batch: 48 })
     }
 
     /// Повторное открытие без долгого анализа, если состав потоков виден сразу.
@@ -205,6 +207,7 @@ impl Cursor {
                 }
                 skip = self.last;
             }
+            let mut foreign = 0;
             while self.q.len() < self.batch {
                 let p = Packet::new();
                 let r = av_read_frame(inp, p.0);
@@ -218,10 +221,14 @@ impl Cursor {
                 }
                 let k = &*p.0;
                 if k.stream_index != self.stream {
-                    if let (Some(lim), true, true) = (self.limit, self.q.is_empty(), k.dts != NOPTS) {
+                    foreign += 1;
+                    self.worst_skip = self.worst_skip.max(foreign);
+                    // dts в MKV часто неизвестен, пока файл не разобран целиком.
+                    let ts = if k.dts != NOPTS { k.dts } else { k.pts };
+                    if let (Some(lim), true) = (self.limit, ts != NOPTS) {
                         let tb = (**(*inp).streams.offset(k.stream_index as isize)).time_base;
                         // Запас: звук в файле может лежать чуть позже своего видео.
-                        if to_t(k.dts, tb) - file.start > lim + 3 * crate::time::SEC {
+                        if to_t(ts, tb) - file.start > lim + crate::time::SEC * 3 / 2 {
                             break;
                         }
                     }
