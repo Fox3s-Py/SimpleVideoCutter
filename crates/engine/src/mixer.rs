@@ -12,11 +12,16 @@ const LAT: usize = CHAIN_DELAY + LOOK - 1;
 /// Плавный вход и выход на склейках, 3 мс: чтобы не щёлкало.
 const EDGE: i64 = 144;
 
+type Key = (u32, u32, i32);
+fn key(c: &Clip) -> Key {
+    (c.id, c.media, c.stream)
+}
 type Slot = Arc<Mutex<Option<AudioReader>>>;
 
 pub struct Mixer {
     scene: Scene,
-    readers: HashMap<u32, Slot>,
+    /// Ключ - клип вместе с файлом и потоком: после отмены номер клипа может достаться другому файлу.
+    readers: HashMap<Key, Slot>,
     chains: Vec<Chain>,
     gains: Vec<[f32; 2]>,
     master: f32,
@@ -64,6 +69,10 @@ impl Mixer {
         if s.tl.tracks.len() != self.scene.tl.tracks.len() {
             self.chains.clear();
             self.gains.clear();
+        }
+        if !Arc::ptr_eq(&s.pool, &self.scene.pool) {
+            // Пропавший файл мог найтись: неудачные попытки открыть его забываем.
+            self.readers.retain(|_, r| r.try_lock().is_ok_and(|r| r.is_some()));
         }
         self.scene = s;
         self.fit();
@@ -174,20 +183,20 @@ impl Mixer {
 
     fn slot(&mut self, c: &Clip) -> Slot {
         let pool = &self.scene.pool;
-        self.readers.entry(c.id).or_insert_with(|| Arc::new(Mutex::new(pool.get(&c.media).and_then(|m| AudioReader::new(m, c.stream).ok())))).clone()
+        self.readers.entry(key(c)).or_insert_with(|| Arc::new(Mutex::new(pool.get(&c.media).and_then(|m| AudioReader::new(m, c.stream).ok())))).clone()
     }
 
     fn prefetch(&mut self, tl: &Timeline) {
         let (a, b) = ((self.feed - RATE * 3) * SMP, (self.feed + RATE * 2) * SMP);
         let near: Vec<Clip> = tl.tracks.iter().flat_map(|t| &t.clips).filter(|c| c.end() > a && c.start < b).cloned().collect();
-        self.readers.retain(|id, _| near.iter().any(|c| c.id == *id));
+        self.readers.retain(|id, _| near.iter().any(|c| key(c) == *id));
         for c in near.into_iter().filter(|c| c.start > self.feed * SMP) {
-            if self.readers.contains_key(&c.id) {
+            if self.readers.contains_key(&key(&c)) {
                 continue;
             }
             let Some(m) = self.scene.pool.get(&c.media).cloned() else { continue };
             let slot: Slot = Arc::default();
-            self.readers.insert(c.id, slot.clone());
+            self.readers.insert(key(&c), slot.clone());
             // Замок берём до возврата: иначе сведение может успеть увидеть пустую ячейку.
             let (tx, rx) = std::sync::mpsc::channel();
             std::thread::spawn(move || {

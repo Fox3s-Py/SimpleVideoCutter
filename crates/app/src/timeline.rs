@@ -123,6 +123,12 @@ impl App {
         }
         self.draw_marks(&p, body);
         self.heads(ui, &lay, lanes_area);
+        // Дорожки не поместились: показываем, что ниже есть ещё.
+        if need > lanes_area.height() {
+            let k = lanes_area.height() / need;
+            let top = lanes_area.top() + self.view.vscroll * k;
+            ui.painter().rect_filled(Rect::from_min_size(pos2(body.right() + 2.0, top), vec2(4.0, lanes_area.height() * k)), 2.0, FAINT);
+        }
         self.minimap(ui, Rect::from_min_max(pos2(body.left(), area.bottom() - MAP), pos2(body.right(), area.bottom() - 4.0)));
         self.want_thumbs(&lay, body);
     }
@@ -148,8 +154,7 @@ impl App {
             self.delete(true);
         }
         if icon_button(ui, icon::FLAG, 15.0, false, some, "Поставить или убрать метку (M)").clicked() {
-            let t = self.player.time();
-            self.edit(|l| l.toggle_marker(t));
+            self.marker();
         }
         if let Some((a, b)) = self.tl.range() {
             ui.add_space(10.0);
@@ -468,6 +473,13 @@ impl App {
         };
         let Some((_, c)) = self.tl.find(id) else { return ui.close() };
         let (c, sel) = (c.clone(), self.sel.clone());
+        if !self.pool.contains_key(&c.media) {
+            if item(ui, true, "Указать, где файл...", "") {
+                self.find_lost(c.media);
+                ui.close();
+            }
+            ui.separator();
+        }
         if item(ui, true, "Разрезать здесь", "") {
             let g = self.tl.linked(&Ids::from([id]));
             self.edit(|l| {

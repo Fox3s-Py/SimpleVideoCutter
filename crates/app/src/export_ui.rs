@@ -403,7 +403,14 @@ impl App {
             label(ui, "Формат");
             ui.horizontal(|ui| {
                 combo(ui, "codec", 190.0, &mut d.codec, &[(VCodec::H264, "H.264, открывается везде".into()), (VCodec::H265, "H.265, файл меньше".into()), (VCodec::Av1, "AV1, ещё меньше, долго".into())]);
-                combo(ui, "ext", 74.0, &mut d.ext, &[("mp4", "MP4".into()), ("mov", "MOV".into()), ("mkv", "MKV".into())]);
+                let mut kinds = vec![("mp4", "MP4".to_owned()), ("mkv", "MKV".into())];
+                // AV1 в MOV не записать.
+                if d.codec == VCodec::Av1 {
+                    d.ext = if d.ext == "mov" { "mp4" } else { d.ext };
+                } else {
+                    kinds.insert(1, ("mov", "MOV".into()));
+                }
+                combo(ui, "ext", 74.0, &mut d.ext, &kinds);
             });
             ui.end_row();
             label(ui, "Кодировать");

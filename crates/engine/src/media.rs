@@ -1,5 +1,5 @@
 //! Исходный файл: что в нём есть.
-use crate::demux::File;
+use crate::demux::{Cursor, File};
 use crate::ff::*;
 use crate::time::{Fps, T};
 use anyhow::{Result, bail};
@@ -14,6 +14,8 @@ pub struct VideoInfo {
     pub w: i32,
     pub h: i32,
     pub fps: Fps,
+    /// Средняя частота по словам файла.
+    pub avg: f64,
     pub codec: String,
     pub rotation: i32,
 }
@@ -56,7 +58,7 @@ impl Media {
                         let (w, h) = if rotation % 180 == 0 { (w, h) } else { (h, w) };
                         let avg = q(st.avg_frame_rate);
                         let hz = if avg > 0.0 { avg } else { q(st.r_frame_rate) };
-                        video = Some(VideoInfo { stream: st.index, w, h, fps: Fps::standard(hz), codec: codec_name(p.codec_id), rotation });
+                        video = Some(VideoInfo { stream: st.index, w, h, fps: Fps::standard(hz), avg: hz, codec: codec_name(p.codec_id), rotation });
                     }
                     AVMEDIA_TYPE_AUDIO if p.sample_rate > 0 && p.ch_layout.nb_channels > 0 => audio.push(AudioInfo {
                         stream: st.index,
@@ -77,8 +79,12 @@ impl Media {
         }
         let total = unsafe { (*inp.0).duration };
         let dur = if total > 0 { to_t(total, AVRational { num: 1, den: 1_000_000 }) } else { longest };
-        if dur <= 0 {
-            bail!("Не удалось определить длительность. Возможно, запись оборвалась и файл повреждён");
+        // Запись оборвалась (OBS в MKV после сбоя): длительности и таблицы переходов в файле нет,
+        // но сами кадры целы. Читаем файл один раз и восстанавливаем и то и другое.
+        let (dur, index) = if dur > 0 { (dur, vec![]) } else { rebuild(&inp)? };
+        let file = File::new(path, inp, index)?;
+        if let Some(v) = &mut video {
+            v.fps = Fps::standard(real_rate(&file, v.stream).unwrap_or(0.0).max(v.avg));
         }
         Ok(Media {
             id,
@@ -88,8 +94,57 @@ impl Media {
             bytes: std::fs::metadata(path).map(|m| m.len()).unwrap_or(0),
             video,
             audio,
-            file: File::new(path, inp)?,
+            file,
         })
+    }
+}
+
+/// Настоящая частота по началу записи: если часть кадров пропущена, средняя занижена, и шаг по
+/// кадрам перескакивал бы через некоторые из них.
+fn real_rate(f: &std::sync::Arc<File>, stream: i32) -> Option<f64> {
+    let mut c = Cursor::new(f, stream).ok()?;
+    c.seek(0);
+    let tb = c.tb;
+    let mut t: Vec<T> = (0..400).map_while(|_| c.next()).filter_map(|p| unsafe { ((*p.0).pts != NOPTS).then(|| to_t((*p.0).pts, tb)) }).collect();
+    t.sort_unstable();
+    let mut d: Vec<T> = t.windows(2).map(|w| w[1] - w[0]).filter(|d| *d > 0).collect();
+    d.sort_unstable();
+    let mid = *d.get(d.len() / 2)?;
+    // Среднее по обычным промежуткам: в MKV метки округлены до миллисекунды.
+    let near: Vec<T> = d.into_iter().filter(|x| *x * 2 > mid && *x * 2 < mid * 3).collect();
+    let hz = crate::time::SEC as f64 * near.len() as f64 / near.iter().sum::<T>() as f64;
+    (hz <= 250.0).then_some(hz)
+}
+
+pub type Index = Vec<(i32, i64, i64)>;
+/// Полное чтение файла: длительность и ключевые кадры `(поток, смещение, метка)`.
+fn rebuild(inp: &Input) -> Result<(T, Index)> {
+    let start = inp.start();
+    let mut end = 0;
+    let p = Packet::new();
+    unsafe {
+        while av_read_frame(inp.0, p.0) >= 0 {
+            let k = &*p.0;
+            let tb = (*inp.streams()[k.stream_index as usize]).time_base;
+            let ts = if k.pts != NOPTS { k.pts } else { k.dts };
+            if ts != NOPTS {
+                end = end.max(to_t(ts + k.duration.max(0), tb) - start);
+            }
+            av_packet_unref(p.0);
+        }
+        if end <= 0 {
+            bail!("Не удалось определить длительность. Возможно, запись оборвалась и файл повреждён");
+        }
+        let mut index = vec![];
+        for &s in inp.streams() {
+            for i in 0..avformat_index_get_entries_count(s) {
+                let e = avformat_index_get_entry(s, i);
+                if !e.is_null() && (*e).flags() & AVINDEX_KEYFRAME as i32 != 0 {
+                    index.push(((*s).index, (*e).pos, (*e).timestamp));
+                }
+            }
+        }
+        Ok((end, index))
     }
 }
 

@@ -7,7 +7,7 @@ use crate::time::{RATE, SEC, SMP, T};
 use crate::video::{Frame, FrameCache};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::*};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -41,6 +41,10 @@ struct Shared {
     ring: Mutex<Ring>,
     peaks: Mutex<Vec<[f32; 2]>>,
     quit: AtomicBool,
+    /// Частота звуковой карты, 0 - звука нет.
+    rate: AtomicU32,
+    /// Звуковое устройство пропало (вынули наушники).
+    broken: AtomicBool,
     wake: Box<dyn Fn() + Send + Sync>,
 }
 
@@ -69,17 +73,18 @@ impl Player {
             ring: Mutex::new(Ring { q: VecDeque::new(), played: 0, at: Instant::now(), latency: 0.0, generation: 0 }),
             peaks: Mutex::default(),
             quit: AtomicBool::new(false),
+            rate: AtomicU32::new(0),
+            broken: AtomicBool::new(false),
             wake: Box::new(wake),
         });
         let out = open_output(&sh);
         let rate = out.as_ref().map_or(0, |o| o.1);
+        sh.rate.store(rate, SeqCst);
         let cache = Arc::new(FrameCache::new(480 << 20));
         let (a, c) = (sh.clone(), cache.clone());
         std::thread::Builder::new().name("video".into()).spawn(move || video_thread(a, c)).unwrap();
-        if rate > 0 {
-            let a = sh.clone();
-            std::thread::Builder::new().name("audio".into()).spawn(move || audio_thread(a, rate)).unwrap();
-        }
+        let a = sh.clone();
+        std::thread::Builder::new().name("audio".into()).spawn(move || audio_thread(a)).unwrap();
         Player { sh, cache, _stream: out.map(|o| o.0), rate, mode: Mode::Still(0), started: Instant::now(), shown: (0, None), exact: true }
     }
     pub fn has_sound(&self) -> bool {
@@ -106,9 +111,30 @@ impl Player {
         }
         self.sh.cv.notify_all();
     }
+    /// Открыть звуковое устройство заново: прежнее пропало или его не было.
+    fn reopen(&mut self) {
+        self._stream = None;
+        let t = self.time();
+        self.sh.broken.store(false, SeqCst);
+        let out = open_output(&self.sh);
+        self.rate = out.as_ref().map_or(0, |o| o.1);
+        self.sh.rate.store(self.rate, SeqCst);
+        self._stream = out.map(|o| o.0);
+        if let Mode::Play(_, s) = self.mode {
+            self.set(Mode::Play(t, s));
+        }
+    }
     /// Остановка на краях линейки. Вызывается при каждой отрисовке.
     pub fn tick(&mut self) {
         if let Mode::Play(_, s) = self.mode {
+            // Карта молчит больше секунды, хотя звук для неё готов: устройства больше нет.
+            let stuck = s > 0 && self.rate > 0 && {
+                let r = self.sh.ring.lock().unwrap();
+                !r.q.is_empty() && r.at.elapsed().as_secs_f32() > 1.0
+            };
+            if stuck || self.sh.broken.load(SeqCst) {
+                self.reopen();
+            }
             let dur = self.sh.ctl.lock().unwrap().scene.tl.dur();
             let t = self.time();
             if s > 0 && t >= dur {
@@ -144,6 +170,9 @@ impl Player {
         }
     }
     pub fn play(&mut self, speed: i32) {
+        if self.rate == 0 || self.sh.broken.load(SeqCst) {
+            self.reopen();
+        }
         self.set(Mode::Play(self.time(), speed));
     }
     /// Остановиться на границе кадра, который сейчас виден.
@@ -305,7 +334,7 @@ fn video_thread(sh: Arc<Shared>, cache: Arc<FrameCache>) {
     }
 }
 
-fn audio_thread(sh: Arc<Shared>, rate: u32) {
+fn audio_thread(sh: Arc<Shared>) {
     let (scene, mut rev) = {
         let c = sh.ctl.lock().unwrap();
         (c.scene.clone(), sh.scene_rev.load(SeqCst))
@@ -313,8 +342,8 @@ fn audio_thread(sh: Arc<Shared>, rate: u32) {
     let mut mix = Mixer::new(scene, true);
     let mut known = 0;
     let mut speed = 0;
+    let mut rate = RATE as u32;
     let mut res = Resampler::new(rate);
-    let keep = rate as usize / 12;
     loop {
         if sh.quit.load(SeqCst) {
             return;
@@ -331,14 +360,15 @@ fn audio_thread(sh: Arc<Shared>, rate: u32) {
                 known = g;
                 speed = 0;
                 if let Mode::Play(t, s) = c.mode {
-                    if s > 0 {
+                    rate = sh.rate.load(SeqCst);
+                    if s > 0 && rate > 0 {
                         speed = s as usize;
                         mix.seek(t);
                         res = Resampler::new(rate);
                     }
                 }
             }
-            if speed == 0 || sh.ring.lock().unwrap().q.len() >= keep {
+            if speed == 0 || sh.ring.lock().unwrap().q.len() >= rate as usize / 12 {
                 drop(sh.cv.wait_timeout(c, Duration::from_millis(if speed == 0 { 50 } else { 5 })).unwrap());
                 continue;
             }
@@ -407,7 +437,7 @@ fn open_output(sh: &Arc<Shared>) -> Option<(cpal::Stream, u32)> {
     let dev = cpal::default_host().default_output_device()?;
     let cfg = dev.default_output_config().ok()?;
     let (rate, ch) = (cfg.sample_rate(), cfg.channels() as usize);
-    let sh = sh.clone();
+    let (sh, bad) = (sh.clone(), sh.clone());
     let stream = dev
         .build_output_stream::<f32, _, _>(
             cfg.config(),
@@ -432,7 +462,12 @@ fn open_output(sh: &Arc<Shared>) -> Option<(cpal::Stream, u32)> {
                     r.at = Instant::now();
                 }
             },
-            |_| {},
+            move |e: cpal::Error| {
+                // Краткий сбой буфера не повод открывать устройство заново.
+                if matches!(e.kind(), cpal::ErrorKind::DeviceNotAvailable | cpal::ErrorKind::StreamInvalidated | cpal::ErrorKind::HostUnavailable) {
+                    bad.broken.store(true, SeqCst);
+                }
+            },
             None,
         )
         .ok()?;

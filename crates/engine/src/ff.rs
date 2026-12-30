@@ -267,6 +267,49 @@ impl Drop for Scaler {
     }
 }
 
+/// Яркость, до которой растягиваем светлое при переводе HDR, в нитах.
+const HDR_PEAK: i32 = 600;
+
+/// HDR в обычный диапазон: без этого запись выглядит серой и блёклой.
+pub struct ToneMap(*mut SwsContext);
+unsafe impl Send for ToneMap {}
+impl Default for ToneMap {
+    fn default() -> Self {
+        ToneMap(null_mut())
+    }
+}
+impl ToneMap {
+    pub fn run(&mut self, src: &AvFrame) -> Result<AvFrame> {
+        unsafe {
+            if self.0.is_null() {
+                self.0 = sws_alloc_context();
+                (*self.0).flags = SWS_BILINEAR as u32;
+                (*self.0).threads = 0;
+                (*self.0).intent = SWS_INTENT_PERCEPTUAL as i32;
+            }
+            let d = AvFrame::video(src.w(), src.h(), AV_PIX_FMT_YUV420P)?;
+            let o = &mut *d.0;
+            (o.color_range, o.colorspace, o.color_primaries, o.color_trc) = (AVCOL_RANGE_MPEG, AVCOL_SPC_BT709, AVCOL_PRI_BT709, AVCOL_TRC_BT709);
+            // Без сведений о яркости преобразователь рассчитывает на 10 000 нит, и картинка выходит тёмной.
+            // Обычная белая яркость в HDR-играх около 200 нит, выше 600 только вспышки.
+            av_frame_remove_side_data(src.0, AV_FRAME_DATA_MASTERING_DISPLAY_METADATA);
+            let m = av_mastering_display_metadata_create_side_data(src.0);
+            if !m.is_null() {
+                (*m).has_luminance = 1;
+                (*m).min_luminance = AVRational { num: 1, den: 1000 };
+                (*m).max_luminance = AVRational { num: HDR_PEAK, den: 1 };
+            }
+            ck(sws_scale_frame(self.0, d.0, src.0), "перевод HDR")?;
+            Ok(d)
+        }
+    }
+}
+impl Drop for ToneMap {
+    fn drop(&mut self) {
+        unsafe { sws_free_context(&mut self.0) }
+    }
+}
+
 /// Полный диапазон яркости (0-255) вместо обычного для видео 16-235.
 pub fn is_full(f: &AvFrame) -> bool {
     unsafe { (*f.0).color_range == AVCOL_RANGE_JPEG || matches!(f.fmt(), AV_PIX_FMT_YUVJ420P | AV_PIX_FMT_YUVJ422P | AV_PIX_FMT_YUVJ444P) }

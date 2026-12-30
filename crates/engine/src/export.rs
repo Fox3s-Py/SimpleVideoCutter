@@ -80,12 +80,13 @@ pub fn fit(dur: T, bytes: u64, src: (i32, i32), fps: Fps, audio_kbps: i64) -> Op
     let kbps = (bytes as f64 * 8.0 * 0.97 / secs / 1000.0) as i64 - audio_kbps;
     let half = if fps.hz() > 40.0 { Fps::new(fps.num, fps.den * 2) } else { fps };
     let mut best = None;
-    for h in [1080, 720, 480, 360] {
+    let short = src.0.min(src.1);
+    for side in [short, 1440, 1080, 720, 480, 360].into_iter().filter(|s| *s <= short) {
         for f in [fps, half] {
-            let h = h.min(src.1);
-            let w = ((src.0 as f64 * h as f64 / src.1 as f64 / 2.0).round() as i32) * 2;
+            let even = |v: i32| ((v as f64 * side as f64 / short as f64 / 2.0).round() as i32) * 2;
+            let (w, h) = (even(src.0), even(src.1));
             let need = w as f64 * h as f64 * f.hz() * 0.038 / 1000.0;
-            best = Some((w, h & !1, f, kbps.min((need * 4.5) as i64)));
+            best = Some((w, h, f, kbps.min((need * 4.5) as i64)));
             if kbps as f64 >= need {
                 return best;
             }
@@ -117,8 +118,13 @@ pub fn run(scene: &Scene, s: &Settings, pr: &Progress) -> Result<Report> {
     if scene.pool.values().any(|m| same(&m.path, &s.path)) {
         bail!("Нельзя записать поверх исходного видео. Выбери другое имя файла");
     }
-    let ext = s.path.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
-    let tmp = s.path.with_extension(format!("part.{ext}"));
+    check_sources(scene, s)?;
+    // Занятый файл обнаруживаем до кодирования, а не после.
+    if s.path.exists() {
+        std::fs::OpenOptions::new().write(true).open(&s.path).with_context(|| format!("Файл {} занят другой программой. Закрой её или выбери другое имя", s.path.display()))?;
+    }
+    // Временное имя обязано быть свободным: под похожим может лежать чья-то запись.
+    let tmp = free(&s.path, "сохраняется");
     let res = attempt_all(scene, s, &tmp, pr);
     let encoder = match res {
         Ok(e) => e,
@@ -127,8 +133,46 @@ pub fn run(scene: &Scene, s: &Settings, pr: &Progress) -> Result<Report> {
             return Err(e);
         }
     };
-    std::fs::rename(&tmp, &s.path).with_context(|| format!("Не удалось сохранить {}. Возможно, файл открыт в другой программе", s.path.display()))?;
-    Ok(Report { path: s.path.clone(), bytes: std::fs::metadata(&s.path)?.len(), encoder, secs: begun.elapsed().as_secs_f64() })
+    // Если файл заняли, пока шло кодирование, готовый ролик не теряем, а кладём рядом под другим именем.
+    let path = if std::fs::rename(&tmp, &s.path).is_ok() {
+        s.path.clone()
+    } else {
+        let other = free(&s.path, "новый");
+        std::fs::rename(&tmp, &other).with_context(|| format!("Ролик готов, но переименовать его не удалось. Он лежит здесь: {}", tmp.display()))?;
+        other
+    };
+    Ok(Report { bytes: std::fs::metadata(&path)?.len(), path, encoder, secs: begun.elapsed().as_secs_f64() })
+}
+
+/// Свободное имя рядом с `p`: «ролик (новый).mp4», «ролик (новый 2).mp4»...
+fn free(p: &Path, what: &str) -> PathBuf {
+    let stem = p.file_stem().unwrap_or_default().to_string_lossy();
+    let ext = p.extension().unwrap_or_default().to_string_lossy();
+    (1..).map(|i| p.with_file_name(if i == 1 { format!("{stem} ({what}).{ext}") } else { format!("{stem} ({what} {i}).{ext}") })).find(|p| !p.exists()).unwrap()
+}
+
+/// Все нужные файлы на месте и читаются. Иначе вместо них молча вышли бы чёрный экран и тишина.
+fn check_sources(scene: &Scene, s: &Settings) -> Result<()> {
+    let mut seen = std::collections::BTreeSet::new();
+    let solo = scene.tl.tracks.iter().any(|t| t.solo);
+    for (l, c) in scene.tl.clips().filter(|(_, c)| c.start < s.range.1 && c.end() > s.range.0) {
+        let needed = match l {
+            Lane::V => s.video.is_some(),
+            Lane::A(i) => s.audio.as_ref().is_some_and(|a| match a.track {
+                Some(t) => t == i,
+                None => !scene.tl.tracks[i].mute && (!solo || scene.tl.tracks[i].solo),
+            }),
+        };
+        if !needed || !seen.insert((c.media, c.stream)) {
+            continue;
+        }
+        let m = scene.pool.get(&c.media).ok_or_else(|| anyhow!("Не найден исходный файл одного из клипов. Верни его на место или удали клип с линейки"))?;
+        if !m.path.exists() {
+            bail!("Не найден исходный файл {}", m.path.display());
+        }
+        m.file.params(c.stream).and_then(|p| Codec::decoder(p, 1)).with_context(|| format!("Не удалось прочитать {}", m.name))?;
+    }
+    Ok(())
 }
 
 fn attempt_all(scene: &Scene, s: &Settings, tmp: &Path, pr: &Progress) -> Result<String> {
@@ -204,6 +248,8 @@ fn encode(scene: &Scene, s: &Settings, tmp: &Path, kbps: i64, pr: &Progress) -> 
         };
         ck(avio_open(&mut (*c).pb, path_c(tmp).as_ptr(), AVIO_FLAG_WRITE as i32), "Не удалось создать файл")?;
         let mut o = null_mut();
+        // WAV длиннее шести часов не влезает в обычный заголовок.
+        av_dict_set(&mut o, c"rf64".as_ptr(), c"auto".as_ptr(), 0);
         av_dict_set(&mut o, c"movflags".as_ptr(), c"+faststart".as_ptr(), 0);
         let r = avformat_write_header(c, &mut o);
         av_dict_free(&mut o);
@@ -504,7 +550,7 @@ impl Painter {
             let v = c.and_then(|m| self.fr.scene.pool.get(&m)).and_then(|m| m.video.clone());
             let (vw, vh) = v.map_or((av.w(), av.h()), |v| (v.w, v.h));
             let r = letterbox((vw, vh), (self.w, self.h));
-            let made = if r == (0, 0, self.w, self.h) && (av.w(), av.h()) == (self.w, self.h) && av.fmt() == AV_PIX_FMT_YUV420P && !is_full(&av) {
+            let made = if r == (0, 0, self.w, self.h) && (av.w(), av.h()) == (self.w, self.h) && av.fmt() == AV_PIX_FMT_YUV420P && !is_full(&av) && matrix(av.colorspace(), av.h()) == matrix(AVCOL_SPC_UNSPECIFIED as i32, self.h) {
                 own(&av)
             } else {
                 let d = self.black()?;

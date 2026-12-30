@@ -161,6 +161,9 @@ impl Timeline {
     pub fn clip_mut(&mut self, id: u32) -> Option<&mut Clip> {
         self.clips_mut().find(|c| c.id == id)
     }
+    pub fn remap_media(&mut self, f: &dyn Fn(u32) -> u32) {
+        self.clips_mut().for_each(|c| c.media = f(c.media));
+    }
     pub fn dur(&self) -> T {
         self.clips().map(|(_, c)| c.end()).max().unwrap_or(0)
     }
@@ -297,22 +300,27 @@ impl Timeline {
         self.tidy();
     }
     /// Сомкнуть пустоту `[a, b)`. Если на какой-то дорожке там что-то лежит (музыка подо всем роликом),
-    /// решаем так: дорожка сама по себе - не трогаем её; дальше на ней есть звук, связанный с
-    /// видео, - вырезаем кусок и из неё, иначе звук уедет от картинки.
+    /// решаем так: дальше на ней есть звук, связанный с видео, - вырезаем кусок и из неё, иначе звук
+    /// уедет от картинки. Связанного нет - лежащее не режем, а то, что стоит после, двигаем вместе с
+    /// видео, если для этого хватает места.
     fn close(&mut self, a: T, b: T) {
         let busy: Vec<Lane> = self.lanes().into_iter().filter(|l| self.lane(*l).iter().any(|c| c.start < b && c.end() > a)).collect();
         let mut links = HashMap::new();
         for l in self.lanes() {
             if busy.contains(&l) {
                 let tied = self.lane(l).iter().filter(|c| c.start >= b).any(|c| self.clips().any(|(o, x)| o != l && x.link == c.link && !busy.contains(&o)));
-                if !tied {
-                    continue;
+                if tied {
+                    self.clear_lane(l, a, b, &mut links);
+                } else {
+                    let stays = self.lane(l).iter().filter(|c| c.start < b).map(|c| c.end()).max().unwrap_or(0);
+                    if self.lane(l).iter().filter(|c| c.start >= b).any(|c| c.start - (b - a) < stays) {
+                        continue;
+                    }
                 }
-                self.clear_lane(l, a, b, &mut links);
             }
             self.lane_mut(l).iter_mut().filter(|c| c.start >= b).for_each(|c| c.start -= b - a);
         }
-        if busy.is_empty() {
+        if !busy.contains(&Lane::V) {
             self.shift_marks(a, b);
         }
     }

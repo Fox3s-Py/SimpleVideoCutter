@@ -65,8 +65,15 @@ impl AudioReader {
             self.seek(at);
         }
         while self.end() < at + n && !self.eof {
-            if self.more().is_err() {
-                self.eof = true;
+            match self.more((at + n) * SMP) {
+                Ok(true) => {}
+                Ok(false) => {
+                    // Здесь звука нет: считаем этот отрезок тишиной и не ищем его снова.
+                    if self.end() < at + n {
+                        self.buf.resize((at + n - self.pos).max(0) as usize * 2, 0.0);
+                    }
+                }
+                Err(_) => self.eof = true,
             }
             // Разбег и пропущенное не копим.
             let extra = (at - self.pos).clamp(0, self.buf.len() as i64 / 2);
@@ -85,18 +92,20 @@ impl AudioReader {
         self.floor = at + n;
     }
 
-    fn more(&mut self) -> Result<()> {
+    /// `false` - до времени `until` звука в файле нет.
+    fn more(&mut self, until: T) -> Result<bool> {
         let f = AvFrame::new();
         loop {
             let r = unsafe { avcodec_receive_frame(self.dec.0, f.0) };
             if r >= 0 {
-                return self.push(&f);
+                return self.push(&f).map(|_| true);
             }
             if r != AVERROR_EAGAIN || self.draining {
                 self.eof = true;
-                return Ok(());
+                return Ok(true);
             }
-            match self.cur.next() {
+            let Ok(p) = self.cur.next_until(until) else { return Ok(false) };
+            match p {
                 Some(p) => unsafe {
                     avcodec_send_packet(self.dec.0, p.0);
                 },

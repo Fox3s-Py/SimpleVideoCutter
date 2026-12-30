@@ -34,7 +34,7 @@ impl Frames {
     }
 
     fn slot(&mut self, c: &Clip) -> Slot {
-        let i = self.slots.iter().position(|(o, _)| o.id == c.id).or_else(|| {
+        let i = self.slots.iter().position(|(o, _)| o.id == c.id && o.media == c.media).or_else(|| {
             // Свой декодер не готов: берём декодер того же файла, лучше всего от предыдущего куска.
             let same = |o: &Clip| o.media == c.media;
             self.slots.iter().rposition(|(o, _)| same(o) && c.continues(o)).or_else(|| self.slots.iter().rposition(|(o, _)| same(o)))
@@ -58,7 +58,7 @@ impl Frames {
         let tl = self.scene.tl.clone();
         let i = tl.video.partition_point(|c| c.start <= t);
         let Some(c) = tl.video.get(i).filter(|c| c.start - t < ahead) else { return };
-        if (i > 0 && c.continues(&tl.video[i - 1])) || self.slots.iter().any(|(o, _)| o.id == c.id) {
+        if (i > 0 && c.continues(&tl.video[i - 1])) || self.slots.iter().any(|(o, _)| o.id == c.id && o.media == c.media) {
             return;
         }
         let Some(m) = self.scene.pool.get(&c.media).cloned() else { return };

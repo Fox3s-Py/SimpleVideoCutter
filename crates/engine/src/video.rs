@@ -53,6 +53,7 @@ pub struct VideoReader {
     draining: bool,
     done: bool,
     scaler: Scaler,
+    hdr: ToneMap,
 }
 
 impl VideoReader {
@@ -69,6 +70,7 @@ impl VideoReader {
             draining: false,
             done: false,
             scaler: Scaler::default(),
+            hdr: ToneMap::default(),
         })
     }
     /// Только ключевой кадр не позже `t`, без распаковки соседних: для миниатюр.
@@ -151,7 +153,10 @@ impl VideoReader {
     }
 
     fn finish(&mut self, pts: T, end: T, mut f: AvFrame) -> Result<Frame> {
-        if !matches!(f.fmt(), AV_PIX_FMT_YUV420P | AV_PIX_FMT_YUVJ420P) {
+        let hdr = matches!(unsafe { (*f.0).color_trc }, AVCOL_TRC_SMPTE2084 | AVCOL_TRC_ARIB_STD_B67);
+        if hdr {
+            f = self.hdr.run(&f)?;
+        } else if !matches!(f.fmt(), AV_PIX_FMT_YUV420P | AV_PIX_FMT_YUVJ420P) {
             let d = AvFrame::video(f.w(), f.h(), AV_PIX_FMT_YUV420P)?;
             unsafe { ((*d.0).colorspace, (*d.0).color_range) = ((*f.0).colorspace, AVCOL_RANGE_MPEG) }
             self.scaler.run(&f, &d, (0, 0, f.w(), f.h()), SWS_BILINEAR as u32)?;

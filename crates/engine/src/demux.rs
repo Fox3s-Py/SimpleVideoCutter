@@ -22,6 +22,8 @@ pub struct File {
     /// Поток видео: в MKV таблица переходов есть только у него.
     video: Option<i32>,
     shared: Option<Mutex<Shared>>,
+    /// Восстановленная таблица ключевых кадров для оборванных записей.
+    index: crate::media::Index,
 }
 struct Shared {
     inp: Input,
@@ -29,12 +31,12 @@ struct Shared {
 }
 
 impl File {
-    pub fn new(path: &Path, inp: Input) -> Result<Arc<Self>> {
+    pub fn new(path: &Path, inp: Input, index: crate::media::Index) -> Result<Arc<Self>> {
         let params = inp.streams().iter().map(|s| Params::of(*s).ok()).collect();
         let start = inp.start();
         let video = inp.streams().iter().find(|s| unsafe { (*(***s).codecpar).codec_type == AVMEDIA_TYPE_VIDEO && (***s).disposition & AV_DISPOSITION_ATTACHED_PIC as i32 == 0 }).map(|s| unsafe { (**s).index });
-        let shared = (inp.format_name().contains("mp4") && index_complete(&inp)).then(|| Mutex::new(Shared { inp, owner: 0 }));
-        Ok(Arc::new(File { path: path.to_owned(), start, params, video, shared }))
+        let shared = (index.is_empty() && inp.format_name().contains("mp4") && index_complete(&inp)).then(|| Mutex::new(Shared { inp, owner: 0 }));
+        Ok(Arc::new(File { path: path.to_owned(), start, params, video, shared, index }))
     }
     pub fn params(&self, stream: i32) -> Result<&Params> {
         self.params.get(stream as usize).and_then(|p| p.as_ref()).ok_or_else(|| anyhow!("В файле нет потока {stream}"))
@@ -76,6 +78,8 @@ pub struct Cursor {
     last: Option<(i64, i64)>,
     seek_to: Option<i64>,
     eof: bool,
+    /// Дальше этого времени искать пакеты не нужно: см. `next_until`.
+    limit: Option<T>,
     /// Сколько пакетов брать за раз. Передача указателя другому курсору на суточном MP4 стоит
     /// несколько миллисекунд, поэтому фоновому чтению подряд выгодны большие порции.
     pub batch: usize,
@@ -89,10 +93,21 @@ impl Cursor {
         } else {
             let i = Self::reopen(&file.path, file.params.len())?;
             i.only(stream);
+            unsafe {
+                // Видео видим и при чтении звука: по нему понятно, что звук кончился раньше.
+                if let Some(v) = file.video {
+                    (*i.streams()[v as usize]).discard = AVDISCARD_DEFAULT;
+                }
+                for (s, pos, ts) in &file.index {
+                    if let Some(st) = i.streams().get(*s as usize) {
+                        av_add_index_entry(*st, *pos, *ts, 0, 0, AVINDEX_KEYFRAME as i32);
+                    }
+                }
+            }
             Some(i)
         };
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        Ok(Cursor { file: file.clone(), stream, tb, id, own, q: VecDeque::new(), last: None, seek_to: None, eof: false, batch: 48 })
+        Ok(Cursor { file: file.clone(), stream, tb, id, own, q: VecDeque::new(), last: None, seek_to: None, eof: false, limit: None, batch: 48 })
     }
 
     /// Повторное открытие без долгого анализа, если состав потоков виден сразу.
@@ -140,6 +155,15 @@ impl Cursor {
             self.fill();
         }
         self.q.pop_front()
+    }
+
+    /// Как `next`, но не ищет дальше `t`. Если дорожка звука кончилась раньше видео, иначе пришлось бы
+    /// дочитать до конца весь многогигабайтный файл. `Err` - до `t` пакетов нет, но файл не кончился.
+    pub fn next_until(&mut self, t: T) -> Result<Option<Packet>, ()> {
+        self.limit = Some(t);
+        let p = self.next();
+        self.limit = None;
+        if p.is_none() && !self.eof { Err(()) } else { Ok(p) }
     }
 
     fn fill(&mut self) {
@@ -194,6 +218,13 @@ impl Cursor {
                 }
                 let k = &*p.0;
                 if k.stream_index != self.stream {
+                    if let (Some(lim), true, true) = (self.limit, self.q.is_empty(), k.dts != NOPTS) {
+                        let tb = (**(*inp).streams.offset(k.stream_index as isize)).time_base;
+                        // Запас: звук в файле может лежать чуть позже своего видео.
+                        if to_t(k.dts, tb) - file.start > lim + 3 * crate::time::SEC {
+                            break;
+                        }
+                    }
                     continue;
                 }
                 let dts = if k.dts != NOPTS { k.dts } else { k.pts };

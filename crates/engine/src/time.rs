@@ -46,7 +46,7 @@ impl Fps {
     /// Частота монтажа для записи со средней частотой `hz`. У созвонов и NVIDIA App частота плавает,
     /// поэтому берём ближайшую стандартную, а не среднюю из файла.
     pub fn standard(hz: f64) -> Fps {
-        const L: [Fps; 12] = [
+        const L: [Fps; 13] = [
             Fps::new(24000, 1001),
             Fps::new(24, 1),
             Fps::new(25, 1),
@@ -59,6 +59,7 @@ impl Fps {
             Fps::new(90, 1),
             Fps::new(120, 1),
             Fps::new(144, 1),
+            Fps::new(240, 1),
         ];
         if !hz.is_finite() || hz < 23.0 {
             return Fps::new(30, 1);

@@ -7,7 +7,7 @@ use eframe::egui::{self, *};
 use engine::media::Media;
 use engine::model::{Scene, *};
 use engine::player::Player;
-use engine::project;
+use engine::project::{self, Loaded, Lost};
 use engine::thumbs::{Key as ThumbKey, Thumbs};
 use engine::time::*;
 use engine::wave::{Wave, data_dir};
@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Instant;
 
@@ -29,8 +30,10 @@ pub struct Prefs {
 
 pub enum Job {
     Opened { path: PathBuf, at: Option<T>, res: engine::Result<Media> },
-    Project { path: PathBuf, temp: bool, res: engine::Result<(Timeline, Pool, Vec<PathBuf>)> },
+    Project { path: PathBuf, temp: bool, res: engine::Result<Loaded> },
     Files(Vec<PathBuf>),
+    /// Пользователь показал, где теперь лежит пропавший файл.
+    Found { id: u32, res: engine::Result<Media> },
     SaveTo(PathBuf),
     ExportTo(PathBuf),
 }
@@ -69,7 +72,12 @@ pub struct App {
     /// Изменено после последнего сохранения в файл проекта.
     dirty: bool,
     autosave_at: Option<Instant>,
-    next_media: u32,
+    /// Номера файлов не повторяются до закрытия программы, см. `project::load`.
+    next_media: Arc<AtomicU32>,
+    lost: Lost,
+    /// Своё автосохранение у каждого монтажа: новый не затирает прошлый.
+    auto_file: Option<PathBuf>,
+    resume: Vec<(PathBuf, String)>,
     busy: usize,
     tx: Sender<Job>,
     rx: Receiver<Job>,
@@ -90,8 +98,35 @@ pub struct App {
     robot: Option<crate::robot::Robot>,
 }
 
-pub fn autosave_path() -> Option<PathBuf> {
-    data_dir().map(|d| d.join("autosave.vcproj"))
+fn autosave_dir() -> Option<PathBuf> {
+    let d = data_dir()?.join("autosave");
+    std::fs::create_dir_all(&d).ok()?;
+    Some(d)
+}
+/// Прошлые монтажи, свежие впереди. Имя файла: `время_название.vcproj`. Старше десятого удаляем.
+fn autosaves() -> Vec<(PathBuf, String)> {
+    let Some(rd) = autosave_dir().and_then(|d| std::fs::read_dir(d).ok()) else { return vec![] };
+    let mut v: Vec<_> = rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "vcproj")).filter_map(|p| Some((std::fs::metadata(&p).ok()?.modified().ok()?, p))).collect();
+    v.sort();
+    v.reverse();
+    for (_, p) in v.iter().skip(10) {
+        let _ = std::fs::remove_file(p);
+    }
+    v.into_iter()
+        .take(2)
+        .map(|(t, p)| {
+            let min = t.elapsed().map_or(0, |d| d.as_secs() / 60);
+            let ago = match min {
+                0 => "только что".into(),
+                1..60 => format!("{min} мин назад"),
+                60..1440 => format!("{} ч назад", min / 60),
+                _ => format!("{} дн. назад", min / 1440),
+            };
+            let stem = p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+            let name: String = stem.split_once('_').map_or(stem.as_str(), |x| x.1).chars().take(18).collect();
+            (p, format!("{name}, {ago}"))
+        })
+        .collect()
 }
 fn prefs_path() -> Option<PathBuf> {
     data_dir().map(|d| d.join("settings.json"))
@@ -126,7 +161,10 @@ impl App {
             path: None,
             dirty: false,
             autosave_at: None,
-            next_media: 1,
+            next_media: Arc::new(AtomicU32::new(1)),
+            lost: Lost::new(),
+            auto_file: None,
+            resume: autosaves(),
             busy: 0,
             tx,
             rx,
@@ -232,6 +270,10 @@ impl App {
     }
     fn jump(&mut self, points: Vec<T>, fwd: bool) {
         let t = self.player.time();
+        // Сравниваем кадры, а не точное время: звук может кончаться посреди кадра, и указатель на нём застревал.
+        let fps = self.tl.fps;
+        let mut points: Vec<T> = points.into_iter().map(|p| fps.snap(p)).collect();
+        points.dedup();
         let to = if fwd { points.into_iter().find(|p| *p > t) } else { points.into_iter().rev().find(|p| *p < t) };
         if let Some(p) = to {
             self.player.pause();
@@ -242,8 +284,12 @@ impl App {
 
     // ---------- монтаж ----------
 
+    /// Начало кадра, который сейчас виден. Монтируем только по границам кадров, даже на ходу.
+    fn here(&self) -> T {
+        self.tl.fps.index(self.player.time() + 1000) * self.tl.fps.frame()
+    }
     pub fn split_here(&mut self) {
-        let t = self.player.time();
+        let t = self.here();
         let sel = self.sel.clone();
         let hit = sel.iter().any(|i| self.tl.find(*i).is_some_and(|(_, c)| c.start < t && t < c.end()));
         self.edit(|l| {
@@ -252,7 +298,7 @@ impl App {
     }
     /// Отрезать всё от начала клипа до указателя (или от указателя до конца) и сомкнуть.
     fn trim_to_playhead(&mut self, start: bool) {
-        let t = self.player.time();
+        let t = self.here();
         let c = self.tl.at(Lane::V, t).or_else(|| (0..self.tl.tracks.len()).find_map(|i| self.tl.at(Lane::A(i), t))).cloned();
         let Some(c) = c else { return };
         let (a, b) = if start { (c.start, t) } else { (t, c.end()) };
@@ -300,7 +346,7 @@ impl App {
         if self.copied.is_empty() {
             return;
         }
-        let (items, at) = (self.copied.clone(), self.player.time());
+        let (items, at) = (self.copied.clone(), self.here());
         let mut ids = Ids::new();
         self.edit(|l| ids = l.paste(&items, at));
         let end = ids.iter().filter_map(|i| self.tl.find(*i)).map(|(_, c)| c.end()).max();
@@ -310,7 +356,7 @@ impl App {
         }
     }
     fn mark(&mut self, start: bool) {
-        let t = self.player.time();
+        let t = self.here();
         self.edit(|l| {
             if start {
                 l.mark_in = Some(t);
@@ -325,6 +371,16 @@ impl App {
     }
 
     // ---------- файлы ----------
+
+    /// Показать, где теперь лежит пропавший файл.
+    pub fn find_lost(&mut self, id: u32) {
+        let old = self.lost.get(&id).cloned().unwrap_or_default();
+        self.job(move || {
+            let name = old.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let p = rfd::FileDialog::new().set_title(format!("Где теперь {name}?")).set_file_name(name).pick_file()?;
+            Some(Job::Found { id, res: Media::open(&p, id) })
+        });
+    }
 
     pub fn say(&mut self, s: impl Into<String>) {
         self.toast = Some((s.into(), Instant::now(), false));
@@ -365,8 +421,7 @@ impl App {
                 // Файл уже открыт: второй раз не читаем.
                 Some(m) if new.is_empty() => self.place(&m, at),
                 _ => {
-                    new.push((p, self.next_media));
-                    self.next_media += 1;
+                    new.push((p, self.next_media.fetch_add(1, Relaxed)));
                 }
             }
         }
@@ -400,14 +455,18 @@ impl App {
     }
     fn load_project(&mut self, path: PathBuf, temp: bool) {
         self.busy += 1;
+        let n = self.next_media.clone();
         self.job(move || {
-            let res = project::load(&path);
+            let res = project::load(&path, &|| n.fetch_add(1, Relaxed));
             Some(Job::Project { path, temp, res })
         });
     }
-    fn reset(&mut self, tl: Timeline, pool: Pool) {
-        self.next_media = pool.keys().max().map_or(1, |k| k + 1).max(self.next_media);
+    fn reset(&mut self, tl: Timeline, pool: Pool, lost: Lost) {
         self.pool = Arc::new(pool);
+        self.lost = lost;
+        self.path = None;
+        self.auto_file = None;
+        self.copied.clear();
         self.waves.clear();
         self.thumb_tex.clear();
         self.player.clear_cache();
@@ -419,6 +478,9 @@ impl App {
         self.seek(0);
         self.view.fit = true;
         self.dirty = false;
+        // Только что открытое пересохранять незачем: ждём первой правки.
+        self.autosave_at = None;
+        self.resume = autosaves();
     }
     fn save(&mut self, ask: bool) {
         match self.path.clone().filter(|_| !ask) {
@@ -430,7 +492,7 @@ impl App {
         }
     }
     fn save_to(&mut self, p: PathBuf) {
-        match project::save(&p, &self.tl, &self.pool) {
+        match project::save(&p, &self.tl, &self.pool, &self.lost) {
             Ok(()) => {
                 self.remember(&p);
                 self.path = Some(p);
@@ -462,8 +524,16 @@ impl App {
     fn autosave(&mut self, now: bool) {
         if self.autosave_at.is_some_and(|t| now || t.elapsed().as_secs_f32() > 2.0) {
             self.autosave_at = None;
-            if let Some(p) = autosave_path().filter(|_| !self.tl.is_empty()) {
-                let _ = project::save(&p, &self.tl, &self.pool);
+            if self.tl.is_empty() {
+                return;
+            }
+            if self.auto_file.is_none() {
+                let t = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_secs());
+                let name: String = self.default_name().chars().filter(|c| !r#"\/:*?"<>|"#.contains(*c)).take(40).collect();
+                self.auto_file = autosave_dir().map(|d| d.join(format!("{t}_{name}.vcproj")));
+            }
+            if let Some(p) = &self.auto_file {
+                let _ = project::save(p, &self.tl, &self.pool, &self.lost);
             }
         }
     }
@@ -478,9 +548,7 @@ impl App {
         match what {
             After::New => {
                 self.autosave(true);
-                self.path = None;
-                self.reset(Timeline::default(), Pool::new());
-                self.autosave_at = None;
+                self.reset(Timeline::default(), Pool::new(), Lost::new());
             }
             After::Project(p, temp) => {
                 self.autosave(true);
@@ -508,23 +576,42 @@ impl App {
                 Job::Project { path, temp, res } => {
                     self.busy -= 1;
                     match res {
-                        Ok((tl, pool, missing)) => {
-                            self.reset(tl, pool);
+                        Ok(l) => {
+                            self.reset(l.tl, l.pool, l.lost);
                             if temp {
                                 self.dirty = true;
+                                self.auto_file = Some(path);
                             } else {
                                 self.remember(&path);
                                 self.path = Some(path);
                             }
-                            if let Some(m) = missing.first() {
-                                let more = if missing.len() > 1 { format!(" и ещё {}", missing.len() - 1) } else { String::new() };
-                                self.fail(format!("Не найден файл {}{more}. Его клипы будут пустыми", m.display()));
+                            let n = self.lost.len();
+                            if let Some(m) = self.lost.values().next() {
+                                let more = if n > 1 { format!(" и ещё {}", n - 1) } else { String::new() };
+                                self.fail(format!("Не найден файл {}{more}. Щёлкни по его клипу правой кнопкой, чтобы указать, где он теперь", m.display()));
+                            } else if let Some(s) = l.shorter.first() {
+                                self.fail(format!("Файл {s} стал короче, чем был при монтаже. Проверь концы его клипов"));
                             }
                         }
                         Err(e) => self.fail(e.to_string()),
                     }
                 }
                 Job::Files(f) => self.open_files(f, None),
+                Job::Found { id, res } => match res {
+                    Ok(m) => {
+                        let fits = self.tl.clips().filter(|(_, c)| c.media == id).all(|(_, c)| m.video.iter().map(|v| v.stream).chain(m.audio.iter().map(|a| a.stream)).any(|s| s == c.stream) && c.src + c.dur <= m.dur + SEC);
+                        if fits {
+                            let mut p = (*self.pool).clone();
+                            p.insert(id, Arc::new(m));
+                            self.pool = Arc::new(p);
+                            self.lost.remove(&id);
+                            self.set_tl(self.tl.clone());
+                        } else {
+                            self.fail("Это другая запись: у неё не та длина или другие дорожки");
+                        }
+                    }
+                    Err(e) => self.fail(e.to_string()),
+                },
                 Job::SaveTo(p) => self.save_to(p),
                 Job::ExportTo(p) => {
                     if let Some(e) = &mut self.export {
@@ -621,8 +708,7 @@ impl App {
                 (Key::W, ..) => self.trim_to_playhead(false),
                 (Key::Delete | Key::Backspace, _, s) => self.delete(s),
                 (Key::M, _, false) => {
-                    let t = self.player.time();
-                    self.edit(|l| l.toggle_marker(t));
+                    self.marker();
                 }
                 (Key::M, _, true) => self.jump(self.tl.markers.clone(), true),
                 (Key::Plus | Key::Equals, ..) => self.view.zoom_by(1.5, None),
@@ -632,6 +718,10 @@ impl App {
                 _ => {}
             }
         }
+    }
+    pub fn marker(&mut self) {
+        let t = self.here();
+        self.edit(|l| l.toggle_marker(t));
     }
     pub fn clear_marks(&mut self) {
         self.edit(|l| (l.mark_in, l.mark_out) = (None, None));
@@ -711,19 +801,18 @@ impl App {
             self.pick_files();
         }
         // Незаконченная работа важнее всего остального.
-        let auto = autosave_path().filter(|p| p.exists());
         // Ширину ряда узнаём из прошлой отрисовки, чтобы поставить его ровно по центру.
         let key = Id::unique("welcome_row");
         let w: f32 = ui.data(|d| d.get_temp(key)).unwrap_or(0.0);
         let row = Rect::from_min_size(c + vec2(-w / 2.0, 55.0), vec2(box_.width(), 34.0));
         let mut open = None;
         let made = ui.scope_builder(UiBuilder::new().max_rect(row).layout(Layout::left_to_right(Align::Center)), |ui| {
-            if let Some(p) = auto {
-                if text_button(ui, "", "Продолжить прошлый монтаж", false, true).clicked() {
-                    open = Some((p, true));
+            for (p, name) in &self.resume {
+                if text_button(ui, icon::UNDO, name, false, true).on_hover_text("Продолжить этот монтаж").clicked() {
+                    open = Some((p.clone(), true));
                 }
             }
-            for p in self.prefs.recent.iter().filter(|p| p.exists()).take(2) {
+            for p in self.prefs.recent.iter().filter(|p| p.exists()).take(1) {
                 let n: String = p.file_stem().unwrap_or_default().to_string_lossy().chars().take(22).collect();
                 if text_button(ui, "", &n, false, true).on_hover_text(p.display().to_string()).clicked() {
                     open = Some((p.clone(), false));
@@ -938,7 +1027,7 @@ impl App {
             ("Просмотр", &[("Пробел", "Воспроизвести, остановить"), ("← →", "Кадр назад, вперёд"), ("Shift + ← →", "10 кадров"), ("J K L", "Назад, стоп, вперёд (ещё раз - быстрее)"), ("↑ ↓", "К склейке"), ("Home End", "В начало, в конец")]),
             ("Нарезка", &[("Ctrl + K", "Разрезать под указателем"), ("C, V", "Лезвие, выделение"), ("Q, W", "Отрезать начало, конец клипа до указателя"), ("Delete", "Удалить, оставив пустоту"), ("Shift + Delete", "Удалить и сомкнуть"), ("Alt + щелчок", "Выбрать только звук или только видео")]),
             ("Отрезок", &[("I, O", "Начало и конец отрезка"), ("X", "Снять отрезок"), ("M", "Поставить или убрать метку"), ("Shift + M", "К следующей метке")]),
-            ("Линейка", &[("Колесо", "Масштаб под курсором"), ("Shift + колесо", "Прокрутка"), ("\\", "Показать всё"), ("S", "Прилипание"), ("Ctrl + Z", "Отменить"), ("Ctrl + E", "Экспорт")]),
+            ("Линейка", &[("Колесо", "Масштаб под курсором"), ("Shift + колесо", "Прокрутка"), ("\\", "Показать всё"), ("Колесо над названиями", "Прокрутка дорожек"), ("S", "Прилипание"), ("Ctrl + Z", "Отменить"), ("Ctrl + E", "Экспорт")]),
         ];
         let m = Modal::new(Id::unique("help")).frame(crate::theme::sheet()).show(ctx, |ui| {
             ui.set_width(760.0);
