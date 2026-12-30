@@ -3,8 +3,11 @@
 Личный видеоредактор для нарезки игровых откатов и записей созвонов. Rust, FFmpeg, Windows 10/11.
 
 ## Запуск
-Готовой программы в репозитории нет, её собирает `tools/dist.ps1` (см. «Сборка»). Получится папка `dist/SimpleVideoCutter`,
-её можно перенести куда угодно, установка не нужна. Файлы DLL рядом с `SimpleVideoCutter.exe` обязательны: это FFmpeg.
+Скачай архив со страницы [релизов](https://github.com/Fox3s-Py/SimpleVideoCutter/releases/latest), распакуй папку целиком и
+запусти `SimpleVideoCutter.exe`. Установка не нужна. Файлы DLL рядом с программой обязательны: это FFmpeg.
+
+При первом запуске Windows может предупредить о неизвестном издателе: у программы нет платной цифровой подписи.
+Нажми «Подробнее», затем «Выполнить в любом случае».
 
 ## Что умеет
 - Открывает MP4, MKV, MOV, WebM, TS и другие форматы, H.264, HEVC, AV1, записи до 24 часов.
@@ -23,7 +26,7 @@
 
     powershell -ExecutionPolicy Bypass -File tools/dist.ps1
 
-собирает готовую папку `dist/SimpleVideoCutter`. Тесты: `cargo test`.
+собирает готовую папку `dist/SimpleVideoCutter` и архив для релиза. Тесты: `cargo test`.
 
 ## Устройство
 - `crates/ff-sys` - привязки к FFmpeg 8.1.
