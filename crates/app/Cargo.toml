@@ -1,0 +1,7 @@
+[package]
+name = "videocutter"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+engine = { path = "../engine" }

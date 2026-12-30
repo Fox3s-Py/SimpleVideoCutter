@@ -1,0 +1,4 @@
+# Сборка идёт без Visual Studio. dlltool нужен пакетам Windows, путь обязан быть полным:
+# при переносе проекта поправь его.
+[target.x86_64-pc-windows-gnu]
+rustflags = ["-Cdlltool=C:/dev/VideoCutter/third_party/llvm-mingw/bin/x86_64-w64-mingw32-dlltool.exe"]
